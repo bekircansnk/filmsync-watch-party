@@ -63,6 +63,18 @@ let reloadPauseGuardUntil = 0;
 
 // Zaman, Ses ve Senkronizasyon Korumaları
 let serverTimeOffset = 0;
+const myClientId = 'client_' + Math.random().toString(36).substring(2, 11) + '_' + Date.now();
+let lastSentReactionEmoji = null;
+let lastSentReactionTime = 0;
+let currentReactionCombo = 1;
+let emojiPaletteMode = 'reaction'; // 'reaction' | 'input'
+const POPULAR_EMOJIS = [
+  '👍', '❤️', '😂', '🔥', '👏', '🍿',
+  '😍', '🎉', '😮', '😢', '🤯', '🥳',
+  '🚀', '✨', '💯', '🙌', '👀', '😎',
+  '😱', '🥺', '🤣', '🤩', '💤', '🍕',
+  '🍻', '👋', '💃', '🕺', '💪', '🏆'
+];
 let lastProgrammaticSeekTime = -1;
 let lastProgrammaticSeekTimestamp = 0;
 let isProgrammaticSeeking = false;
@@ -177,9 +189,12 @@ class SoundEffects {
     } catch(e) {}
   }
 
-  // 3. Emoji Reaksiyon: Dingin ve tatlı 3-ses akoru (C5 Majör)
+  // 3. Emoji Reaksiyon: Dingin ve tatlı 3-ses akoru (C5 Majör) - 140ms Throttle & Yumuşak Gain (0.06) Zırhı
   playReactionChord() {
     if (!this.enabled) return;
+    const nowMs = Date.now();
+    if (this._lastReactionChord && nowMs - this._lastReactionChord < 140) return;
+    this._lastReactionChord = nowMs;
     try {
       this.init();
       if (!this.ctx) return;
@@ -190,7 +205,7 @@ class SoundEffects {
         const gain = this.ctx.createGain();
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(freq, now + idx * 0.04);
-        gain.gain.setValueAtTime(0.1, now + idx * 0.04);
+        gain.gain.setValueAtTime(0.06, now + idx * 0.04);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
@@ -1408,12 +1423,18 @@ function setupFirebaseListeners() {
     }
   });
 
-  // 4. Reaksiyon Emojilerini Dinle
-  db.ref(`rooms/${roomId}/reactions`).limitToLast(5).on('child_added', (snapshot) => {
+  // 4. Reaksiyon Emojilerini Dinle (serverTimeOffset Saat Farkı Koruması & clientId Tekilleştirmesi)
+  db.ref(`rooms/${roomId}/reactions`).limitToLast(10).on('child_added', (snapshot) => {
     const data = snapshot.val();
     if (!data) return;
-    if (Date.now() - data.timestamp < 5000) {
-      spawnFlyingEmoji(data.emoji);
+    // ClientId tekilleştirmesi: Kendi gönderdiğimiz reaksiyon optimistik olarak zaten uçurulduysa çift uçmayı engelle
+    if (data.clientId && data.clientId === myClientId) {
+      return;
+    }
+    const serverNow = getEstimatedServerTime();
+    const eventTime = typeof data.timestamp === 'number' ? data.timestamp : serverNow;
+    if (Math.abs(serverNow - eventTime) < 8000) {
+      spawnFlyingEmoji(data.emoji, data.senderName || '', data.combo || 1);
       if (data.senderId !== userId) {
         soundEffects.playReactionChord();
       }
@@ -2576,6 +2597,20 @@ function createChatUI() {
       text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6) !important;
     }
 
+    /* Salt 1-3 Emojilik Mesajlar İçin Jumbo Emoji Görünümü */
+    .filmsync-msg-bubble.jumbo-emoji {
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      font-size: 38px !important;
+      line-height: 1.2 !important;
+      padding: 2px 4px !important;
+      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45)) !important;
+      letter-spacing: 4px !important;
+    }
+
     /* Buffering Göstergesi - 2026 Frosted Glass */
     .filmsync-buffering-indicator {
       font-size: 13px !important;
@@ -2652,6 +2687,112 @@ function createChatUI() {
       outline: 2px solid rgba(255, 255, 255, 0.5) !important;
       outline-offset: 1px !important;
     }
+    .filmsync-react-more-btn {
+      font-size: 14px !important;
+      font-weight: 700 !important;
+      color: rgba(255, 255, 255, 0.85) !important;
+      background: rgba(255, 255, 255, 0.12) !important;
+      border: 1px solid rgba(255, 255, 255, 0.20) !important;
+      cursor: pointer !important;
+      transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
+      padding: 2px 7px !important;
+      border-radius: 12px !important;
+      line-height: 1 !important;
+      margin-left: 2px !important;
+    }
+    .filmsync-react-more-btn:hover {
+      background: rgba(255, 255, 255, 0.26) !important;
+      transform: scale(1.15) !important;
+      color: #fff !important;
+    }
+
+    /* Genişletilmiş Cam Emoji Paleti (Frosted Glass Reaction & Input Palette) */
+    #filmsync-emoji-palette {
+      position: absolute !important;
+      bottom: 96px !important;
+      left: 12px !important;
+      right: 12px !important;
+      background: rgba(14, 18, 28, 0.88) !important;
+      backdrop-filter: blur(24px) saturate(190%) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(190%) !important;
+      border: 1px solid rgba(255, 255, 255, 0.20) !important;
+      border-radius: 16px !important;
+      padding: 10px 12px !important;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+      z-index: 2147483646 !important;
+      display: none;
+      flex-direction: column !important;
+      gap: 8px !important;
+      animation: fs-palette-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+    }
+    #filmsync-emoji-palette.active {
+      display: flex !important;
+    }
+    @keyframes fs-palette-in {
+      0% { opacity: 0; transform: translateY(10px) scale(0.96); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .filmsync-palette-header {
+      display: flex !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+      padding-bottom: 4px !important;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10) !important;
+    }
+    .filmsync-palette-title {
+      font-size: 11px !important;
+      font-weight: 600 !important;
+      color: rgba(255, 255, 255, 0.75) !important;
+      text-transform: uppercase !important;
+      letter-spacing: 0.5px !important;
+    }
+    .filmsync-palette-close {
+      background: transparent !important;
+      border: none !important;
+      color: rgba(255, 255, 255, 0.55) !important;
+      cursor: pointer !important;
+      font-size: 13px !important;
+      padding: 2px 4px !important;
+      border-radius: 4px !important;
+      line-height: 1 !important;
+      transition: color 0.15s ease !important;
+    }
+    .filmsync-palette-close:hover {
+      color: #fff !important;
+    }
+    .filmsync-palette-grid {
+      display: grid !important;
+      grid-template-columns: repeat(6, 1fr) !important;
+      gap: 5px !important;
+      max-height: 160px !important;
+      overflow-y: auto !important;
+      padding-right: 2px !important;
+    }
+    .filmsync-palette-grid::-webkit-scrollbar {
+      width: 4px !important;
+    }
+    .filmsync-palette-grid::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22) !important;
+      border-radius: 2px !important;
+    }
+    .filmsync-palette-emoji {
+      font-size: 20px !important;
+      background: rgba(255, 255, 255, 0.05) !important;
+      border: 1px solid transparent !important;
+      border-radius: 8px !important;
+      cursor: pointer !important;
+      padding: 6px 0 !important;
+      line-height: 1 !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s ease !important;
+    }
+    .filmsync-palette-emoji:hover {
+      transform: scale(1.22) !important;
+      background: rgba(255, 255, 255, 0.18) !important;
+      border-color: rgba(255, 255, 255, 0.25) !important;
+    }
 
     /* Mesaj Giriş Alanı - Sakin & Şık Cam Çerçeve */
     .filmsync-input-area {
@@ -2664,6 +2805,27 @@ function createChatUI() {
       gap: 8px !important;
       align-items: center !important;
       flex-shrink: 0 !important;
+    }
+    .filmsync-input-emoji-btn {
+      width: 32px !important;
+      height: 32px !important;
+      border-radius: 50% !important;
+      background: rgba(255, 255, 255, 0.08) !important;
+      border: 1px solid rgba(255, 255, 255, 0.16) !important;
+      cursor: pointer !important;
+      font-size: 16px !important;
+      line-height: 1 !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      transition: all 0.2s ease !important;
+      color: #fff !important;
+      flex-shrink: 0 !important;
+    }
+    .filmsync-input-emoji-btn:hover {
+      background: rgba(255, 255, 255, 0.18) !important;
+      transform: scale(1.08) !important;
+      border-color: rgba(255, 255, 255, 0.30) !important;
     }
     .filmsync-input-area input {
       flex: 1 !important;
@@ -2755,7 +2917,55 @@ function createChatUI() {
       transform-style: preserve-3d !important;
       will-change: transform, opacity !important;
       animation: flyUp 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
-      opacity: 0 !important;
+      opacity: 0;
+    }
+    .flying-emoji-char {
+      display: inline-block !important;
+      line-height: 1 !important;
+      pointer-events: none !important;
+    }
+    .flying-emoji.combo-active {
+      box-shadow: 0 14px 28px rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 215, 0, 0.65), inset 0 3px 6px rgba(255, 255, 255, 0.45) !important;
+    }
+    .flying-emoji-combo {
+      position: absolute !important;
+      top: -8px !important;
+      right: -8px !important;
+      font-size: 11px !important;
+      font-weight: 800 !important;
+      font-family: system-ui, -apple-system, sans-serif !important;
+      color: #fff !important;
+      background: linear-gradient(135deg, #e50914, #ff5252) !important;
+      border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+      border-radius: 10px !important;
+      padding: 1px 5px !important;
+      line-height: 1.2 !important;
+      box-shadow: 0 3px 10px rgba(229, 9, 20, 0.6) !important;
+      pointer-events: none !important;
+      letter-spacing: -0.2px !important;
+    }
+    .flying-emoji-sender {
+      position: absolute !important;
+      bottom: -22px !important;
+      left: 50% !important;
+      transform: translateX(-50%) !important;
+      font-size: 11px !important;
+      font-weight: 600 !important;
+      font-family: system-ui, -apple-system, sans-serif !important;
+      color: rgba(255, 255, 255, 0.95) !important;
+      background: rgba(14, 18, 28, 0.78) !important;
+      backdrop-filter: blur(12px) saturate(180%) !important;
+      -webkit-backdrop-filter: blur(12px) saturate(180%) !important;
+      border: 1px solid rgba(255, 255, 255, 0.22) !important;
+      border-radius: 10px !important;
+      padding: 1px 7px !important;
+      white-space: nowrap !important;
+      letter-spacing: -0.2px !important;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4) !important;
+      pointer-events: none !important;
+      max-width: 90px !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
     }
     .flying-emoji::after {
       content: '' !important;
@@ -2921,15 +3131,26 @@ function createChatUI() {
       <!-- Emoji Reaksiyon Barı -->
       <div class="filmsync-reaction-bar">
         <button class="filmsync-react-btn" data-emoji="👍">👍</button>
-        <button class="filmsync-react-btn" data-emoji="😮">😮</button>
-        <button class="filmsync-react-btn" data-emoji="😢">😢</button>
+        <button class="filmsync-react-btn" data-emoji="❤️">❤️</button>
         <button class="filmsync-react-btn" data-emoji="😂">😂</button>
-        <button class="filmsync-react-btn" data-emoji="🤯">🤯</button>
         <button class="filmsync-react-btn" data-emoji="🔥">🔥</button>
+        <button class="filmsync-react-btn" data-emoji="👏">👏</button>
+        <button class="filmsync-react-btn" data-emoji="🍿">🍿</button>
+        <button class="filmsync-react-more-btn" id="filmsyncReactMoreBtn" title="Daha fazla emoji" type="button">+</button>
+      </div>
+
+      <!-- Açılır Genişletilmiş Cam Emoji Paleti -->
+      <div id="filmsync-emoji-palette" class="filmsync-emoji-palette">
+        <div class="filmsync-palette-header">
+          <span class="filmsync-palette-title" id="filmsyncPaletteTitle">Tepki Emojisi</span>
+          <button class="filmsync-palette-close" id="filmsyncPaletteCloseBtn" title="Kapat (Escape)" type="button">✕</button>
+        </div>
+        <div class="filmsync-palette-grid" id="filmsyncPaletteGrid"></div>
       </div>
       
       <!-- Mesaj Girişi -->
       <div class="filmsync-input-area">
+        <button class="filmsync-input-emoji-btn" id="filmsyncInputEmojiBtn" title="Emoji Ekle" type="button">😊</button>
         <input type="text" id="filmsyncMsgInput" placeholder="Mesaj yazın... (Enter)" autocomplete="off">
         <button class="filmsync-send-btn" id="filmsyncSendBtn" title="Gönder">
           <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
@@ -2966,7 +3187,11 @@ function createChatUI() {
       startAutoHideTimer(AUTO_HIDE_DELAY);
     });
     chatPanel.addEventListener('mousedown', (e) => {
-      if (e.target.closest('#filmsyncCloseBtn') || e.target.closest('.filmsync-react-btn')) {
+      if (e.target.closest('#filmsyncCloseBtn') ||
+          e.target.closest('.filmsync-react-btn') ||
+          e.target.closest('#filmsyncReactMoreBtn') ||
+          e.target.closest('#filmsyncInputEmojiBtn') ||
+          e.target.closest('#filmsync-emoji-palette')) {
         return;
       }
       if (e.target !== messageInput && !e.target.closest('#filmsyncSendBtn')) {
@@ -3040,6 +3265,11 @@ function createChatUI() {
         sendChatMessage();
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        const palette = document.getElementById('filmsync-emoji-palette');
+        if (palette && palette.classList.contains('active')) {
+          closeEmojiPalette();
+          return;
+        }
         if (chatPanel && chatPanel.classList.contains('active')) {
           toggleChatPanel();
         }
@@ -3064,6 +3294,106 @@ function createChatUI() {
       const emoji = btn.getAttribute('data-emoji');
       sendEmojiReaction(emoji);
     });
+  });
+
+  // Genişletilmiş Cam Emoji Paleti Fonksiyonları & Olay Dinleyicileri
+  function openEmojiPalette(mode = 'reaction') {
+    emojiPaletteMode = mode;
+    const palette = document.getElementById('filmsync-emoji-palette');
+    const titleEl = document.getElementById('filmsyncPaletteTitle');
+    if (!palette) return;
+    if (titleEl) {
+      titleEl.textContent = mode === 'input' ? 'Mesaja Emoji Ekle' : 'Tepki Emojisi';
+    }
+    palette.classList.add('active');
+    clearTimeout(autoHideTimer);
+  }
+
+  function closeEmojiPalette() {
+    const palette = document.getElementById('filmsync-emoji-palette');
+    if (palette) {
+      palette.classList.remove('active');
+    }
+    startAutoHideTimer(AUTO_HIDE_DELAY);
+  }
+
+  function toggleEmojiPalette(mode = 'reaction') {
+    const palette = document.getElementById('filmsync-emoji-palette');
+    if (palette && palette.classList.contains('active') && emojiPaletteMode === mode) {
+      closeEmojiPalette();
+    } else {
+      openEmojiPalette(mode);
+    }
+  }
+
+  // Palet gridini 24+ popüler emojiyle doldur
+  const paletteGrid = document.getElementById('filmsyncPaletteGrid');
+  if (paletteGrid) {
+    paletteGrid.innerHTML = '';
+    POPULAR_EMOJIS.forEach(em => {
+      const emBtn = document.createElement('button');
+      emBtn.className = 'filmsync-palette-emoji';
+      emBtn.setAttribute('data-emoji', em);
+      emBtn.setAttribute('type', 'button');
+      emBtn.textContent = em;
+      paletteGrid.appendChild(emBtn);
+    });
+  }
+
+  const reactMoreBtn = document.getElementById('filmsyncReactMoreBtn');
+  if (reactMoreBtn) {
+    reactMoreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleEmojiPalette('reaction');
+    });
+  }
+
+  const inputEmojiBtn = document.getElementById('filmsyncInputEmojiBtn');
+  if (inputEmojiBtn) {
+    inputEmojiBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleEmojiPalette('input');
+    });
+  }
+
+  const paletteCloseBtn = document.getElementById('filmsyncPaletteCloseBtn');
+  if (paletteCloseBtn) {
+    paletteCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeEmojiPalette();
+    });
+  }
+
+  const paletteEl = document.getElementById('filmsync-emoji-palette');
+  if (paletteEl) {
+    paletteEl.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+    paletteEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const emTarget = e.target.closest('.filmsync-palette-emoji');
+      if (emTarget) {
+        const em = emTarget.getAttribute('data-emoji');
+        if (emojiPaletteMode === 'input') {
+          insertTextAtCursor(messageInput, em);
+        } else {
+          sendEmojiReaction(em);
+          closeEmojiPalette();
+        }
+      }
+    });
+  }
+
+  // Dışarı tıklandığında paletin kapanması
+  document.addEventListener('click', (e) => {
+    const palette = document.getElementById('filmsync-emoji-palette');
+    if (palette && palette.classList.contains('active')) {
+      if (!e.target.closest('#filmsync-emoji-palette') &&
+          !e.target.closest('#filmsyncReactMoreBtn') &&
+          !e.target.closest('#filmsyncInputEmojiBtn')) {
+        closeEmojiPalette();
+      }
+    }
   });
 
   attachGlobalKeyListeners();
@@ -3105,31 +3435,67 @@ function updateRoomInfoBar(usersList, state) {
   metaEl.title = `${platform} · ${count} Kişi: ${names}`;
 }
 
-// Reaksiyon Gönderme (Firebase)
+// Reaksiyon Gönderme (Firebase, 0ms Optimistik Render, Lazy DB Recovery ve ClientId Tekilleştirme)
 function sendEmojiReaction(emoji) {
+  if (!db && typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length) {
+    db = firebase.database();
+  }
+  if (!db && roomId) {
+    initializeFirebase(firebaseConfig);
+  }
   if (!db || !roomId) return;
+
+  const combo = getAndIncrementReactionCombo(emoji);
+
+  // 0ms Optimistik yerel gösterim (Kullanıcı anında uçuşu ve sesi görsün)
+  spawnFlyingEmoji(emoji, username || 'Anonim', combo);
   soundEffects.playReactionChord();
+
   db.ref(`rooms/${roomId}/reactions`).push({
     emoji,
     senderId: userId,
+    senderName: username || 'Anonim',
+    combo,
+    clientId: myClientId,
     timestamp: firebase.database.ServerValue.TIMESTAMP
   });
 }
 
-// 3D Uçan Emoji Animasyonu Tetikleme (GPU Hızlandırmalı & Maksimum 12 Eşzamanlı Element Limiti)
-function spawnFlyingEmoji(emoji) {
+// 3D Uçan Emoji Animasyonu Tetikleme (GPU Hızlandırmalı, Combo, İsim Rozeti & Maksimum 16 Eşzamanlı Element Limiti)
+function spawnFlyingEmoji(emoji, senderName = '', combo = 1) {
   if (!reactionContainer) {
     reactionContainer = document.getElementById('filmsync-reaction-layer');
   }
   if (!reactionContainer) return;
 
-  while (reactionContainer.children.length >= 12) {
+  while (reactionContainer.children.length >= 16) {
     reactionContainer.firstElementChild.remove();
   }
   
   const el = document.createElement('div');
   el.className = 'flying-emoji';
-  el.textContent = emoji;
+  if (combo > 1) {
+    el.classList.add('combo-active');
+  }
+
+  const charSpan = document.createElement('span');
+  charSpan.className = 'flying-emoji-char';
+  charSpan.textContent = emoji;
+  el.appendChild(charSpan);
+
+  if (combo > 1) {
+    const comboSpan = document.createElement('span');
+    comboSpan.className = 'flying-emoji-combo';
+    comboSpan.textContent = `×${combo}`;
+    el.appendChild(comboSpan);
+  }
+
+  if (senderName) {
+    const senderSpan = document.createElement('span');
+    senderSpan.className = 'flying-emoji-sender';
+    senderSpan.textContent = senderName;
+    el.appendChild(senderSpan);
+  }
   
   const randomLeft = Math.random() * 22 + 70; // Sağ sohbet podu hizasında (70% - 92%) 3 boyutlu süzülme
   const sway1 = Math.round((Math.random() - 0.5) * 48);
@@ -3140,6 +3506,40 @@ function spawnFlyingEmoji(emoji) {
   
   reactionContainer.appendChild(el);
   setTimeout(() => el.remove(), 3300);
+}
+
+// 1.5s içinde aynı emojinin ardışık tıklanması durumunda Combo sayacı (×2, ×3...)
+function getAndIncrementReactionCombo(emoji) {
+  const now = Date.now();
+  if (lastSentReactionEmoji === emoji && (now - lastSentReactionTime) <= 1500) {
+    currentReactionCombo++;
+  } else {
+    currentReactionCombo = 1;
+  }
+  lastSentReactionEmoji = emoji;
+  lastSentReactionTime = now;
+  return currentReactionCombo;
+}
+
+// İmleç konumuna metin/emoji ekleyen yardımcı fonksiyon
+function insertTextAtCursor(input, text) {
+  if (!input) return;
+  const start = input.selectionStart != null ? input.selectionStart : input.value.length;
+  const end = input.selectionEnd != null ? input.selectionEnd : input.value.length;
+  const val = input.value;
+  input.value = val.substring(0, start) + text + val.substring(end);
+  const newPos = start + text.length;
+  input.selectionStart = input.selectionEnd = newPos;
+  input.focus();
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// Salt 1-3 emojilik mesajlar için Jumbo Emoji kontrolü
+function isJumboEmojiMessage(text) {
+  if (!text) return false;
+  const trimmed = text.trim();
+  const emojiRegex = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\uD83C[\uDFFB-\uDFFF])?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uD83C[\uDFFB-\uDFFF])?)*\s*){1,3}$/u;
+  return emojiRegex.test(trimmed);
 }
 
 function openChatPanelAndFocus(resetGrace = true) {
@@ -3512,6 +3912,16 @@ function handleGlobalEnterKey(e) {
 
   // 1. ESCAPE TUŞU: Çift Basış Tam Ekran Koruması (Double-Escape Fullscreen Guard)
   if (e.key === 'Escape') {
+    const activePalette = document.getElementById('filmsync-emoji-palette');
+    if (activePalette && activePalette.classList.contains('active')) {
+      e._filmsyncHandled = true;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      activePalette.classList.remove('active');
+      startAutoHideTimer(AUTO_HIDE_DELAY);
+      return;
+    }
     e._filmsyncHandled = true;
     lastBlockedKeyTimestamp = Date.now();
     if (isChatOpen || isMessageInput || isInFilmsyncUI) {
@@ -3564,6 +3974,12 @@ function handleGlobalEnterKey(e) {
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      const activePalette = document.getElementById('filmsync-emoji-palette');
+      if (activePalette && activePalette.classList.contains('active')) {
+        activePalette.classList.remove('active');
+        startAutoHideTimer(AUTO_HIDE_DELAY);
+        return;
+      }
       if (chatPanel && chatPanel.classList.contains('active')) {
         toggleChatPanel();
       }
@@ -3879,6 +4295,9 @@ function appendMessage({ username: msgUser, message, isSystem, timestamp }) {
 
     const msgBubble = document.createElement('div');
     msgBubble.className = 'filmsync-msg-bubble';
+    if (isJumboEmojiMessage(message)) {
+      msgBubble.classList.add('jumbo-emoji');
+    }
     msgBubble.textContent = message;
 
     row.appendChild(msgSender);
@@ -4488,6 +4907,11 @@ function startAutoHideTimer(duration = AUTO_HIDE_DELAY) {
     if (messageInput && messageInput.value.trim().length > 0) {
       return;
     }
+    const activePalette = document.getElementById('filmsync-emoji-palette');
+    if (activePalette && activePalette.classList.contains('active')) {
+      startAutoHideTimer(AUTO_HIDE_DELAY);
+      return;
+    }
     if (isMouseInsideChatPanel) {
       startAutoHideTimer(AUTO_HIDE_DELAY);
       return;
@@ -4516,6 +4940,9 @@ function hideChatPanel() {
     chatPanel.style.opacity = '0';
     chatPanel.style.pointerEvents = 'none';
     document.body?.classList.remove('filmsync-sidebar-open');
+    
+    const activePalette = document.getElementById('filmsync-emoji-palette');
+    if (activePalette) activePalette.classList.remove('active');
     
     if (messageInput && document.activeElement === messageInput) {
       messageInput.blur();

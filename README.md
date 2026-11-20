@@ -81,3 +81,62 @@ npm run build
 ## 📜 Lisans & Telif
 
 Bu proje MIT lisansı ile korunmaktadır.
+
+---
+
+## 🗺️ Dizin Haritası & Klasör Yapısı
+
+```
+12-FilmSync/
+├── .brain                 # Proje kurumsal hafızası
+│   ├── ACTIVE_CONTEXT.md
+│   ├── BASELINE_HEALTH.json
+│   ├── DECISIONS.md
+│   ├── knowledge_graph.json
+│   ├── LESSONS.md
+│   ├── LIVING_KNOWLEDGE_BASE.md
+│   └── PATTERNS.md
+├── .github
+│   └── workflows
+├── .Jules
+│   └── sentinel.md
+├── docs                    # Proje ve AI kullanım rehberleri
+│   ├── ai_rehberleri
+│   ├── jules
+│   ├── .nojekyll
+│   ├── ARCHITECTURE.md
+│   ├── DEBUG_PROTOCOL.md
+│   ├── film-partisi-extension.zip
+│   ├── filmsync_docs.md
+│   ├── index.html
+│   ├── README.md
+│   └── SETUP_GUIDE.md
+├── extension
+│   ├── icons_alt_sync
+│   ├── icons_backup_neon
+│   ├── libs
+│   ├── background.js
+│   ├── content.js
+│   ├── icon.png
+│   ├── icon128.png
+│   ├── icon16.png
+│   ├── icon32.png
+│   ├── icon48.png
+│   ├── inject.js
+│   ├── manifest.json
+│   ├── popup.html
+│   └── popup.js
+├── extension_backup_stable
+│   ├── libs
+│   ├── background.js
+│   ├── content.js
+│   ├── icon.png
+│   ├── inject.js
+```
+
+## 📜 Ajan Anayasası & Hafıza Mimarisi
+- **Evrensel Anayasa:** [`GEMINI.md`](./GEMINI.md) (Global Maestro kuralları)
+- **Yerel Proje Anayasası:** [`AGENTS.md`](./AGENTS.md) (Bu projeye özel kurallar ve standartlar)
+- **Kurumsal Hafıza:** [`.brain/`](./.brain/) (`ACTIVE_CONTEXT.md`, `DECISIONS.md`, `LESSONS.md`, `PATTERNS.md`)
+- **Dokümantasyon İndeksi:** [`docs/README.md`](./docs/README.md)
+

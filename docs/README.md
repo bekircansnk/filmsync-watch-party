@@ -9,4 +9,4 @@ Bu dizin, Film Partisi projesinin mimari, kurulum, hata ayıklama ve standartla�
 - [Film Partisi Web Tanıtım Sayfası (`index.html`)](./index.html) — 2026 Frosted Glass tasarımında web tanıtım ve yönlendirme arayüzü.
 
 ## 📘 AI Rehberleri ve Standartlar
-- [Standart Geliştirme — 17.10.2026 17:55](./ai_rehberleri/standart_geliştirme___17_10_2026_17_55_rehberi_AI.md) — Otonom hafıza hasadı ve kurumsal standartlar.
+- *Proje bazlı mimari rehberler ve çözümler bu dizinde dokümante edilir.*

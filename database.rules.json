@@ -111,6 +111,15 @@
             "senderId": {
               ".validate": "!newData.exists() || newData.isString()"
             },
+            "senderName": {
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 50)"
+            },
+            "combo": {
+              ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 1)"
+            },
+            "clientId": {
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 100)"
+            },
             "timestamp": {
               ".validate": "!newData.exists() || newData.isNumber()"
             }
