@@ -2906,5 +2906,70 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   console.log('✅ Test 73: Manifest V3 Yerleşik Main-World Inject Scripti, Katı CSP/SOP Koruma Zırhı ve Bfcache Uyumlu Pagehide Yaşam Döngüsü Başarılı.');
 }
 
-console.log('\n🎉 TÜM TESTLER (73/73) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+// TEST 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2 (CSS Cascade, 0ms Optimistik 3D Animasyon, Ses Zırhı, Combo & Palet)
+{
+  const fs = require('fs');
+  const path = require('path');
+
+  const contentJs = fs.readFileSync(path.join(__dirname, '../extension/content.js'), 'utf8');
+  const rules = JSON.parse(fs.readFileSync(path.join(__dirname, '../database.rules.json'), 'utf8'));
+
+  // 1. G2 Kapısı & CSS Cascade Düzeltmesi (opacity: 0 !important; yasağı ve opacity: 0; doğrulaması)
+  const flyingEmojiCssMatch = contentJs.match(/\.flying-emoji\s*\{([^}]+)\}/);
+  assert(flyingEmojiCssMatch, '.flying-emoji CSS kuralı bulunmalı');
+  const flyingEmojiCss = flyingEmojiCssMatch[1];
+  assert(!flyingEmojiCss.includes('opacity: 0 !important'), '.flying-emoji içinde opacity: 0 !important; bulunmamalı (W3C Cascade Level 4 gereği)');
+  assert(!/opacity:\s*0\s*!important/.test(contentJs.slice(contentJs.indexOf('.flying-emoji'), contentJs.indexOf('.flying-emoji-char'))), '.flying-emoji sınıfında !important opacity bulunmamalı');
+  assert(flyingEmojiCss.includes('opacity: 0;'), '.flying-emoji başlangıçta opacity: 0; stiline sahip olmalı');
+
+  // 2. Test 69'un 3D CSS Özelliklerinin Korunması
+  assert(contentJs.includes('perspective: 900px !important;'), '#filmsync-reaction-layer 3D perspektife sahip olmalı');
+  assert(contentJs.includes('transform-style: preserve-3d !important;'), '.flying-emoji transform-style: preserve-3d içermeli');
+  assert(contentJs.includes('rotateX(') && contentJs.includes('rotateY(') && contentJs.includes('translate3d('), '@keyframes flyUp 3 eksenli (X/Y/Z) rotasyon ve süzülme animasyonuna sahip olmalı');
+
+  // 3. 0ms Optimistik Render, Lazy DB Recovery ve ClientId Tekilleştirme
+  assert(contentJs.includes("spawnFlyingEmoji(emoji, username || 'Anonim', combo);"), 'sendEmojiReaction 0ms optimistik yerel spawnFlyingEmoji çağırmalı');
+  assert(contentJs.includes('soundEffects.playReactionChord();'), 'sendEmojiReaction reaksiyon akor sesini çalmalı');
+  assert(contentJs.includes('clientId: myClientId'), 'sendEmojiReaction Firebase payloaduna clientId eklemeli');
+  assert(contentJs.includes('if (data.clientId && data.clientId === myClientId)'), 'Firebase reaksiyon dinleyicisi kendi gönderdiğimiz reaksiyonu (echo) çift uçurmaya karşı tekilleştirmeli');
+  assert(contentJs.includes('db = firebase.database()'), 'sendEmojiReaction içinde db nesnesi geç yüklenmeye karşı lazy-recovery kontrolüne sahip olmalı');
+
+  // 4. .info/serverTimeOffset ile Saat Farkı (Clock Skew) Koruması
+  assert(contentJs.includes("db.ref('.info/serverTimeOffset').on('value'"), 'Firebase .info/serverTimeOffset dinleyicisi bulunmalı');
+  assert(contentJs.includes('getEstimatedServerTime()'), 'getEstimatedServerTime yardımcı fonksiyonu bulunmalı');
+  assert(contentJs.includes('Math.abs(serverNow - eventTime) < 8000'), 'Reaksiyon dinleyicisi sunucu saat farkı korumalı 8000ms tolerans kontrolü yapmalı');
+
+  // 5. Ses Throttle Zırhı ve Düşük Gain (Ses Patlaması Önleme)
+  assert(contentJs.includes('nowMs - this._lastReactionChord < 140'), 'playReactionChord 140ms throttle ile ardışık ses patlamalarını engellemeli');
+  assert(contentJs.includes('gain.gain.setValueAtTime(0.06,'), 'playReactionChord gain seviyesi 0.06 olarak dengeli ayarlanmalı');
+
+  // 6. Combo Sayacı, Gönderen Adı Etiketi ve Maksimum 16 Eşzamanlı Element Limiti
+  assert(contentJs.includes('function getAndIncrementReactionCombo(emoji)'), 'Combo sayacı getAndIncrementReactionCombo fonksiyonu tanımlı olmalı');
+  assert(contentJs.includes('(now - lastSentReactionTime) <= 1500'), 'Combo sayacı 1.5s (1500ms) ardışık tıklama kontrolü yapmalı');
+  assert(contentJs.includes("el.classList.add('combo-active');"), 'Combo > 1 durumunda combo-active parıltı sınıfı eklenmeli');
+  assert(contentJs.includes('comboSpan.textContent = `×${combo}`;'), 'Combo sayacı rozet olarak emoji üzerinde gösterilmeli');
+  assert(contentJs.includes("senderSpan.className = 'flying-emoji-sender';"), 'Uçan emoji altında gönderen adı cam etiketi eklenmeli');
+  assert(contentJs.includes('reactionContainer.children.length >= 16'), 'Eşzamanlı uçan emoji sayısı maksimum 16 DOM elementi ile sınırlandırılmalı');
+
+  // 7. Genişletilmiş Cam Emoji Paleti, Input Emoji Butonu ve Jumbo Emoji Görünümü
+  assert(contentJs.includes('id="filmsyncReactMoreBtn"'), 'Hızlı bar yanında "+" daha fazla emoji butonu bulunmalı');
+  assert(contentJs.includes('id="filmsync-emoji-palette"'), 'Açılır cam emoji paleti konteyneri bulunmalı');
+  assert(contentJs.includes('id="filmsyncInputEmojiBtn"'), 'Mesaj kutusu yanında "😊" emoji ekleme butonu bulunmalı');
+  assert(contentJs.includes('function insertTextAtCursor(input, text)'), 'İmleç konumuna metin ekleyen insertTextAtCursor fonksiyonu bulunmalı');
+  assert(contentJs.includes('function isJumboEmojiMessage(text)'), 'Salt 1-3 emojilik mesajları tespit eden isJumboEmojiMessage fonksiyonu bulunmalı');
+  assert(contentJs.includes("msgBubble.classList.add('jumbo-emoji');"), '1-3 emojilik mesajlara jumbo-emoji sınıfı atanmalı');
+  assert(contentJs.includes("e.key === 'Escape'"), 'Escape tuşuna basıldığında aktif emoji paleti kapatılabilmeli');
+
+  // 8. Firebase Kuralları (database.rules.json) Geriye Uyumlu Validasyon
+  const reactionRules = rules.rules.rooms.$roomId.reactions.$reactionId;
+  assert(reactionRules, 'database.rules.json içinde reactions/$reactionId tanımlı olmalı');
+  assert(reactionRules.senderName, 'reactions/$reactionId içinde senderName validasyonu tanımlı olmalı');
+  assert(reactionRules.combo, 'reactions/$reactionId içinde combo validasyonu tanımlı olmalı');
+  assert(reactionRules.clientId, 'reactions/$reactionId içinde clientId validasyonu tanımlı olmalı');
+  assert(reactionRules['.validate'].includes('!newData.exists()'), 'Test 47 güvenli silme kuralı reactions için korunmalı');
+
+  console.log('✅ Test 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2 (0ms Optimistik 3D Animasyon, Cascade, Ses Zırhı & Palet) Başarılı.');
+}
+
+console.log('\n🎉 TÜM TESTLER (74/74) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
 
