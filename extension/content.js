@@ -67,7 +67,9 @@ const myClientId = 'client_' + Math.random().toString(36).substring(2, 11) + '_'
 let lastSentReactionEmoji = null;
 let lastSentReactionTime = 0;
 let currentReactionCombo = 1;
+let lastReactionLeft = -100;
 let emojiPaletteMode = 'reaction'; // 'reaction' | 'input'
+let isOutsidePaletteClickAttached = false;
 const POPULAR_EMOJIS = [
   '👍', '❤️', '😂', '🔥', '👏', '🍿',
   '😍', '🎉', '😮', '😢', '🤯', '🥳',
@@ -3290,41 +3292,13 @@ function createChatUI() {
   }
 
   document.querySelectorAll('.filmsync-react-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const emoji = btn.getAttribute('data-emoji');
       sendEmojiReaction(emoji);
+      startAutoHideTimer(AUTO_HIDE_DELAY);
     });
   });
-
-  // Genişletilmiş Cam Emoji Paleti Fonksiyonları & Olay Dinleyicileri
-  function openEmojiPalette(mode = 'reaction') {
-    emojiPaletteMode = mode;
-    const palette = document.getElementById('filmsync-emoji-palette');
-    const titleEl = document.getElementById('filmsyncPaletteTitle');
-    if (!palette) return;
-    if (titleEl) {
-      titleEl.textContent = mode === 'input' ? 'Mesaja Emoji Ekle' : 'Tepki Emojisi';
-    }
-    palette.classList.add('active');
-    clearTimeout(autoHideTimer);
-  }
-
-  function closeEmojiPalette() {
-    const palette = document.getElementById('filmsync-emoji-palette');
-    if (palette) {
-      palette.classList.remove('active');
-    }
-    startAutoHideTimer(AUTO_HIDE_DELAY);
-  }
-
-  function toggleEmojiPalette(mode = 'reaction') {
-    const palette = document.getElementById('filmsync-emoji-palette');
-    if (palette && palette.classList.contains('active') && emojiPaletteMode === mode) {
-      closeEmojiPalette();
-    } else {
-      openEmojiPalette(mode);
-    }
-  }
 
   // Palet gridini 24+ popüler emojiyle doldur
   const paletteGrid = document.getElementById('filmsyncPaletteGrid');
@@ -3378,23 +3352,17 @@ function createChatUI() {
           insertTextAtCursor(messageInput, em);
         } else {
           sendEmojiReaction(em);
-          closeEmojiPalette();
+          clearTimeout(autoHideTimer);
         }
       }
     });
   }
 
-  // Dışarı tıklandığında paletin kapanması
-  document.addEventListener('click', (e) => {
-    const palette = document.getElementById('filmsync-emoji-palette');
-    if (palette && palette.classList.contains('active')) {
-      if (!e.target.closest('#filmsync-emoji-palette') &&
-          !e.target.closest('#filmsyncReactMoreBtn') &&
-          !e.target.closest('#filmsyncInputEmojiBtn')) {
-        closeEmojiPalette();
-      }
-    }
-  });
+  // Dışarı tıklandığında paletin kapanması (tekil adlandırılmış dinleyici — leak önleme)
+  if (!isOutsidePaletteClickAttached) {
+    document.addEventListener('click', handleOutsideEmojiPaletteClick);
+    isOutsidePaletteClickAttached = true;
+  }
 
   attachGlobalKeyListeners();
   broadcastChatState(true);
@@ -3418,6 +3386,62 @@ function createChatUI() {
       }
     });
   }
+}
+
+// Genişletilmiş Cam Emoji Paleti Fonksiyonları & Dış Tıklama Kapatıcısı (Top-Level Tekil)
+function openEmojiPalette(mode = 'reaction') {
+  emojiPaletteMode = mode;
+  const palette = document.getElementById('filmsync-emoji-palette');
+  const titleEl = document.getElementById('filmsyncPaletteTitle');
+  if (!palette) return;
+  if (titleEl) {
+    titleEl.textContent = mode === 'input' ? 'Mesaja Emoji Ekle' : 'Tepki Emojisi';
+  }
+  palette.classList.add('active');
+  clearTimeout(autoHideTimer);
+}
+
+function closeEmojiPalette() {
+  const palette = document.getElementById('filmsync-emoji-palette');
+  if (palette) {
+    palette.classList.remove('active');
+  }
+  startAutoHideTimer(AUTO_HIDE_DELAY);
+}
+
+function toggleEmojiPalette(mode = 'reaction') {
+  const palette = document.getElementById('filmsync-emoji-palette');
+  if (palette && palette.classList.contains('active') && emojiPaletteMode === mode) {
+    closeEmojiPalette();
+  } else {
+    openEmojiPalette(mode);
+  }
+}
+
+function handleOutsideEmojiPaletteClick(e) {
+  const palette = document.getElementById('filmsync-emoji-palette');
+  if (palette && palette.classList.contains('active')) {
+    if (!e.target.closest('#filmsync-emoji-palette') &&
+        !e.target.closest('#filmsyncReactMoreBtn') &&
+        !e.target.closest('#filmsyncInputEmojiBtn')) {
+      closeEmojiPalette();
+    }
+  }
+}
+
+// Tam ekran yatay dağılım (8% - 92%): son çıkan emojiden en az %10 uzaklıkta kalarak üst üste binmeyi önler
+function pickSpreadReactionLeft() {
+  let candidate = 8 + Math.random() * 84;
+  for (let i = 0; i < 6 && Math.abs(candidate - lastReactionLeft) < 10; i++) {
+    candidate = 8 + Math.random() * 84;
+  }
+  if (Math.abs(candidate - lastReactionLeft) < 10) {
+    candidate = lastReactionLeft > 50
+      ? Math.max(8, lastReactionLeft - 18)
+      : Math.min(92, lastReactionLeft + 18);
+  }
+  lastReactionLeft = candidate;
+  return Math.round(candidate * 10) / 10;
 }
 
 // Sohbet Podu Üst Bilgi Barını Güncelle (Oda Kodu ve Parantez Olmadan Sadece Kişi Sayısı ve İsimler)
@@ -3497,7 +3521,7 @@ function spawnFlyingEmoji(emoji, senderName = '', combo = 1) {
     el.appendChild(senderSpan);
   }
   
-  const randomLeft = Math.random() * 22 + 70; // Sağ sohbet podu hizasında (70% - 92%) 3 boyutlu süzülme
+  const randomLeft = pickSpreadReactionLeft(); // Tam ekran yatay dağılım (8% - 92%, min %10 aralık)
   const sway1 = Math.round((Math.random() - 0.5) * 48);
   const sway2 = Math.round((Math.random() - 0.5) * 48);
   el.style.left = `${randomLeft}%`;
@@ -3519,19 +3543,6 @@ function getAndIncrementReactionCombo(emoji) {
   lastSentReactionEmoji = emoji;
   lastSentReactionTime = now;
   return currentReactionCombo;
-}
-
-// İmleç konumuna metin/emoji ekleyen yardımcı fonksiyon
-function insertTextAtCursor(input, text) {
-  if (!input) return;
-  const start = input.selectionStart != null ? input.selectionStart : input.value.length;
-  const end = input.selectionEnd != null ? input.selectionEnd : input.value.length;
-  const val = input.value;
-  input.value = val.substring(0, start) + text + val.substring(end);
-  const newPos = start + text.length;
-  input.selectionStart = input.selectionEnd = newPos;
-  input.focus();
-  input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // Salt 1-3 emojilik mesajlar için Jumbo Emoji kontrolü
@@ -3681,6 +3692,7 @@ function insertTextAtCursor(input, text) {
   input.value = val.substring(0, start) + text + val.substring(end);
   const newPos = start + text.length;
   input.selectionStart = input.selectionEnd = newPos;
+  input.focus();
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
@@ -3775,6 +3787,10 @@ function removeChatUI() {
   document.getElementById('filmsync-injected-styles')?.remove();
   document.body?.classList.remove('filmsync-sidebar-open');
   broadcastChatState(false);
+  if (isOutsidePaletteClickAttached) {
+    document.removeEventListener('click', handleOutsideEmojiPaletteClick);
+    isOutsidePaletteClickAttached = false;
+  }
   isGlobalKeyListenersAttached = false;
   window.removeEventListener('keydown', handleGlobalEnterKey, true);
   document.removeEventListener('keydown', handleGlobalEnterKey, true);

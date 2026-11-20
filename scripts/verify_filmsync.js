@@ -2968,7 +2968,31 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   assert(reactionRules.clientId, 'reactions/$reactionId içinde clientId validasyonu tanımlı olmalı');
   assert(reactionRules['.validate'].includes('!newData.exists()'), 'Test 47 güvenli silme kuralı reactions için korunmalı');
 
-  console.log('✅ Test 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2 (0ms Optimistik 3D Animasyon, Cascade, Ses Zırhı & Palet) Başarılı.');
+  // 9. v2.1 Regresyon Korumaları (B1, B2, B3, B5, B6)
+  const insertMatches = contentJs.match(/function\s+insertTextAtCursor\s*\(/g) || [];
+  assert.strictEqual(insertMatches.length, 1, 'B1: insertTextAtCursor dosya genelinde tam 1 kez tanımlı olmalı');
+  const insertFnBlock = contentJs.slice(contentJs.indexOf('function insertTextAtCursor(input, text)'), contentJs.indexOf('function handleBackspaceInInput'));
+  assert(insertFnBlock.includes('lastTypingTime = Date.now()') && insertFnBlock.includes('input.focus()'), 'B1: Tekil insertTextAtCursor hem lastTypingTime hem input.focus() içermeli');
+
+  assert(contentJs.includes('function handleOutsideEmojiPaletteClick(e)'), 'B2: Dış tıklama kapatıcısı adlandırılmış handleOutsideEmojiPaletteClick fonksiyonu olmalı');
+  assert(contentJs.includes('isOutsidePaletteClickAttached'), 'B2: Dış tıklama dinleyicisi isOutsidePaletteClickAttached bayrağı ile tekilleştirilmeli');
+  assert(contentJs.includes("document.removeEventListener('click', handleOutsideEmojiPaletteClick)"), 'B2: removeChatUI içinde handleOutsideEmojiPaletteClick removeEventListener ile temizlenmeli');
+
+  const quickReactStart = contentJs.indexOf("document.querySelectorAll('.filmsync-react-btn')");
+  const quickReactBlock = contentJs.slice(quickReactStart, quickReactStart + 320);
+  assert(quickReactBlock.includes('e.stopPropagation()') && quickReactBlock.includes('startAutoHideTimer(AUTO_HIDE_DELAY)'), 'B3: Hızlı tepki barı click handler e.stopPropagation() ve startAutoHideTimer içermeli');
+
+  assert(contentJs.includes('function pickSpreadReactionLeft()'), 'B5: Tam ekran dağılım için pickSpreadReactionLeft yardımcı fonksiyonu tanımlı olmalı');
+  assert(contentJs.includes('const randomLeft = pickSpreadReactionLeft();'), 'B5: spawnFlyingEmoji yatay konumu pickSpreadReactionLeft() ile hesaplamalı');
+  assert(!contentJs.includes('Math.random() * 22 + 70'), 'B5: Eski dar sağ şerit (Math.random() * 22 + 70) kaldırılmış olmalı');
+
+  const paletteClickStart = contentJs.indexOf("paletteEl.addEventListener('click'");
+  const paletteClickBlock = contentJs.slice(paletteClickStart, paletteClickStart + 420);
+  assert(paletteClickBlock.includes('sendEmojiReaction(em)'), 'B6: Palet tepki dalı sendEmojiReaction(em) çağırmalı');
+  assert(paletteClickBlock.includes('clearTimeout(autoHideTimer)'), 'B6: Palet tepki dalı clearTimeout(autoHideTimer) yenilemeli');
+  assert(!paletteClickBlock.includes('closeEmojiPalette()'), 'B6: Tepki paletinde emoji tıklayınca otomatik closeEmojiPalette() çağrılmamalı');
+
+  console.log('✅ Test 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2.1 (Tam Ekran Dağılım, Kalıcı Palet, Listener Zırhı & Tekil Cursor) Başarılı.');
 }
 
 console.log('\n🎉 TÜM TESTLER (74/74) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');

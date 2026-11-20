@@ -35,6 +35,9 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Python bytecode
+__pycache__/
+
 # Maestro Runtime & Ephemeral Brain State
 .brain/BASELINE_HEALTH.json
 .brain/PREFLIGHT_TOKEN
