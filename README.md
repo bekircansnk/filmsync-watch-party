@@ -3,7 +3,7 @@
 [![Web Portal & İndir](https://img.shields.io/badge/%F0%9F%8C%90%20Canl%C4%B1%20Web%20Portal%C4%B1-Eklentiyi%20%C4%B0ndir-ff3d47?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/)
 [![Doğrudan ZIP İndir](https://img.shields.io/badge/%F0%9F%93%A5%20Haz%C4%B1r%20Paket-film--partisi--extension.zip-2ed573?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-success?style=for-the-badge&logo=googlechrome)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Version](https://img.shields.io/badge/Version-1.5.2-red?style=for-the-badge)](./extension/manifest.json)
+[![Version](https://img.shields.io/badge/Version-1.6-red?style=for-the-badge)](./extension/manifest.json)
 [![Tests Passing](https://img.shields.io/badge/Tests-82%2F82%20Passing-brightgreen?style=for-the-badge)](./scripts/verify_filmsync.js)
 
 **Film Partisi (FilmSync)**, arkadaşlarınızla farklı cihaz ve tarayıcılarda uzaktan aynı anda **Netflix, YouTube, Amazon Prime Video, Disney+, HDFilmCehennemi, FullHDFilmizlesene, Dizipal** ve tüm HTML5 video sitelerinde eşzamanlı (0-gecikmeli) film ve dizi izlemenizi, sayfa üzerinde yüzen şık cam efektli (2026 Frosted Glass) dikey sohbet paneli üzerinden mesajlaşmanızı ve anlık emoji reaksiyonları fırlatmanızı sağlayan açık kaynaklı bir Web Uzantısıdır (Chrome, Brave, Edge & Safari).

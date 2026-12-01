@@ -268,7 +268,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCheckUpdate = document.getElementById('btnCheckUpdate');
 
   let latestUpdateInfo = null;
-  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.2';
+  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.6';
 
   function renderUpdateBanner(info) {
     const curVer = (info && info.currentVersion) || manifestVersion;

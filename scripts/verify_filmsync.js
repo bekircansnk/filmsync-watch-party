@@ -3047,6 +3047,9 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   assert.strictEqual(semverSandbox.compareSemver('1.10.0', '1.9.9'), 1, '1.10.0 > 1.9.9 olmalı');
   assert.strictEqual(semverSandbox.compareSemver('1.5.1', '1.5.1'), 0, '1.5.1 === 1.5.1 olmalı');
   assert.strictEqual(semverSandbox.compareSemver('1.4.9', '1.5.1'), -1, '1.4.9 < 1.5.1 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.6', '1.5.2'), 1, '1.6 > 1.5.2 olmalı (iki haneli yükseltme)');
+  assert.strictEqual(semverSandbox.compareSemver('1.6', '1.6'), 0, '1.6 === 1.6 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.7', '1.6'), 1, '1.7 > 1.6 olmalı');
 
   // 3. Popup UI, kurucu scriptler ve portal entegrasyonu
   ['updateBannerCard', 'btnDownloadInstaller', 'btnDownloadUpdate', 'btnReloadExtension', 'btnCheckUpdate', 'versionFooterLabel'].forEach(id => {
@@ -4150,14 +4153,15 @@ async function runTest80() {
   assert(popupJs.includes("chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId', 'hostOnly']"), 'Odadan ayrılırken hostOnly temizlenmeli');
   assert(bgJs.includes('forceSync: false'), 'background.js sekme aktivasyonunda (onActivated) gereksiz forceSync tetiklememeli');
 
-  assert.strictEqual(manifest.version, '1.5.2', 'manifest.json v1.5.2 olmalı');
-  assert.strictEqual(pkg.version, '1.5.2', 'package.json v1.5.2 olmalı');
-  assert.strictEqual(extVer.version, '1.5.2', 'extension/version.json v1.5.2 olmalı');
-  assert.strictEqual(docsVer.version, '1.5.2', 'docs/version.json v1.5.2 olmalı');
+  assert.strictEqual(manifest.version, '1.6', 'manifest.json v1.6 olmalı');
+  assert(/^\d+\.\d+$/.test(manifest.version), 'Sürüm numarası iki haneli (örn. 1.6) olmalı');
+  assert.strictEqual(pkg.version, '1.6', 'package.json v1.6 olmalı');
+  assert.strictEqual(extVer.version, '1.6', 'extension/version.json v1.6 olmalı');
+  assert.strictEqual(docsVer.version, '1.6', 'docs/version.json v1.6 olmalı');
   const zipSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
-  assert.strictEqual(docsVer.sha256, zipSha, 'v1.5.2 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
+  assert.strictEqual(docsVer.sha256, zipSha, 'v1.6 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
 
-  console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.5.2 Bütünlük Doğrulaması Başarılı.');
+  console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.6 Bütünlük Doğrulaması Başarılı.');
 }
 
 function createMultiTabExtensionHarness() {
@@ -4411,7 +4415,7 @@ function createMultiTabExtensionHarness() {
   const bgChrome = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '1.5.2' }),
+      getManifest: () => ({ version: '1.6' }),
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
       onMessage: { addListener: (fn) => { bgMessageListener = fn; } },
