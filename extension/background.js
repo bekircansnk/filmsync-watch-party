@@ -384,11 +384,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   } else if (message.type === 'redirect-tab' && message.url) {
-    const tabId = sender.tab ? sender.tab.id : null;
+    const tabId = message.tabId || (sender && sender.tab ? sender.tab.id : null);
+    const cleanRedirectUrl = normalizeMovieUrl(message.url) || message.url;
     if (tabId) {
-      console.log(`[FilmSync Background] Sekme ${tabId} yeni adrese yönlendiriliyor: ${message.url}`);
-      chrome.tabs.update(tabId, { url: message.url }, () => {
-        sendResponse({ status: 'success' });
+      console.log(`[FilmSync Background] Sekme ${tabId} yeni adrese yönlendiriliyor: ${cleanRedirectUrl}`);
+      lastSyncedMovieUrl = cleanRedirectUrl;
+      if (syncMovieUrlTimer) {
+        clearTimeout(syncMovieUrlTimer);
+        syncMovieUrlTimer = null;
+      }
+      chrome.storage.local.set({
+        activeTabId: tabId,
+        activePartyUrl: cleanRedirectUrl,
+        lastDispatchTs: Date.now()
+      }, () => {
+        chrome.tabs.update(tabId, { active: true, url: cleanRedirectUrl }, () => {
+          sendResponse({ status: 'success', url: cleanRedirectUrl });
+        });
       });
       return true;
     }
@@ -483,6 +495,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               username: 'Sistem',
               message: `${res.username || 'Katılımcı'} yeni bölüme/videoya geçti${cleanTitle ? ': ' + cleanTitle : '.'}`,
               isSystem: true,
+              actionType: 'video_switch',
+              actionUrl: cleanUrl,
+              actionTitle: cleanTitle,
+              senderId: res.userId || '',
+              senderName: res.username || 'Katılımcı',
               timestamp: Date.now()
             })
           }).catch(err => console.error('[FilmSync Video Switch Msg Hatası]', err));

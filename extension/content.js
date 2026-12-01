@@ -112,6 +112,7 @@ let lastRemoteStateReceivedAt = 0;
 let lastAppliedStateSignature = '';
 let lastHandledSpaceTimestamp = 0;
 let lastHostOnlyToastTimestamp = 0;
+let lastEnterSendTimestamp = 0;
 let pendingPauseVerifyTimer = null;
 let lastUserPlayerInteractionTs = 0;
 let listenersAttachedToCurrentVideo = false;
@@ -1013,7 +1014,13 @@ function showVideoSwitchConfirmationPrompt(targetUrl, targetTitle, platformName,
         senderId: userId,
         lastUpdated: firebase.database.ServerValue.TIMESTAMP
       }).catch(() => {});
-      sendSystemMessage(`${username} yeni bölüme/videoya geçti${finalTitle ? ': ' + finalTitle : '.'}`);
+      sendSystemMessage(`${username} yeni bölüme/videoya geçti${finalTitle ? ': ' + finalTitle : '.'}`, {
+        actionType: 'video_switch',
+        actionUrl: cleanUrl,
+        actionTitle: finalTitle,
+        senderId: userId,
+        senderName: username || 'Katılımcı'
+      });
       try {
         chrome.runtime.sendMessage({
           type: 'confirm-switch-party-video',
@@ -1759,11 +1766,13 @@ function setupFirebaseListeners() {
     lastKnownState = state;
     if (isActivePartyTab && state.url && isMovieWatchUrl(state.url)) {
       const normalizedRoomUrl = normalizeMovieUrl(state.url);
-      if (normalizedRoomUrl && normalizedRoomUrl !== activePartyUrl) {
-        activePartyUrl = normalizedRoomUrl;
-        try { chrome.storage.local.set({ activePartyUrl: normalizedRoomUrl }); } catch (e) {}
+      if (normalizedRoomUrl && (!activePartyUrl || areUrlsSameMovie(window.location.href, normalizedRoomUrl))) {
+        if (normalizedRoomUrl !== activePartyUrl) {
+          activePartyUrl = normalizedRoomUrl;
+          try { chrome.storage.local.set({ activePartyUrl: normalizedRoomUrl }); } catch (e) {}
+        }
       }
-      if (pendingSwitchUrl && areUrlsSameMovie(window.location.href, activePartyUrl)) {
+      if (pendingSwitchUrl && areUrlsSameMovie(window.location.href, normalizedRoomUrl || activePartyUrl)) {
         pendingSwitchUrl = '';
         removeVideoSwitchPrompt();
       }
@@ -1805,6 +1814,21 @@ function setupFirebaseListeners() {
     const isPanelHidden = chatPanel && (chatPanel.style.opacity === '0' || !isPanelActive);
     const isSelfNormalChat = !msg.isSystem && msg.username === username;
     const isSelfSystemJoinMsg = msg.isSystem && msg.message && typeof msg.message === 'string' && msg.message.startsWith(username) && msg.message.includes('odaya katıldı');
+    const switchTargetUrl = (msg.actionUrl || (lastKnownState && lastKnownState.url) || '').trim();
+    const isVideoSwitchMsg = !!(msg.isSystem && (msg.actionType === 'video_switch' || (typeof msg.message === 'string' && msg.message.includes('yeni bölüme/videoya geçti'))));
+    const isFromSelfSwitch = msg.senderId
+      ? msg.senderId === userId
+      : !!(msg.message && username && typeof msg.message === 'string' && msg.message.startsWith(username + ' '));
+
+    if (!alreadyKnown && msgAge < 15000 && isVideoSwitchMsg && !isFromSelfSwitch && switchTargetUrl && !isEmbedUrl(switchTargetUrl) && window === window.top && !areUrlsSameMovie(window.location.href, switchTargetUrl)) {
+      openPeerVideoSwitchInChat({
+        url: switchTargetUrl,
+        pageTitle: msg.actionTitle || (lastKnownState && lastKnownState.pageTitle) || '',
+        senderId: msg.senderId || (lastKnownState && lastKnownState.senderId) || '',
+        senderName: msg.senderName || ''
+      }, { fromMessage: true });
+      return;
+    }
 
     if (!alreadyKnown && msgAge < 10000 && !isSelfNormalChat && !isSelfSystemJoinMsg) {
       if (!msg.isSystem) {
@@ -1964,18 +1988,24 @@ function applyRemoteState(state) {
   if (window === window.top && pendingSwitchUrl && areUrlsSameMovie(window.location.href, pendingSwitchUrl)) {
     return;
   }
+  if (window === window.top && !isFirstSync && lastKnownState && lastKnownState.url && isMovieWatchUrl(lastKnownState.url) && isMovieWatchUrl(window.location.href) && !areUrlsSameMovie(window.location.href, lastKnownState.url)) {
+    return;
+  }
   lastKnownState = state;
   
   // Yönlendirme bildirimi (Sadece video adresi gerçekten farklı bir filme/bölüme aitse ve üst penceredeysek)
-  // 1. Oda sahibi (host) kesinlikle yönlendirilmez ve bildirim görmez (Host serbestçe gezinir)
-  // 2. Durumu güncelleyen kişi (senderId) kesinlikle yönlendirilmez
   const isHost = (userId && hostId && userId === hostId) || (!hostOnly && !hostId);
   const isSender = (state.senderId && state.senderId === userId);
-  if (!isHost && !isSender && state.url && !areUrlsSameMovie(window.location.href, state.url) && window === window.top) {
-    if (!isEmbedUrl(state.url) && window.filmsyncDismissedUrl !== state.url) {
-      showMovieRedirectNotification(state.url, state.pageTitle);
-      return;
+  const peerSwitchedVideo = !isSender && state.url && !areUrlsSameMovie(window.location.href, state.url) && !isEmbedUrl(state.url);
+  if (peerSwitchedVideo && window === window.top) {
+    const canFollowRemoteSwitch = !isHost || !hostOnly || state.action === 'url_change';
+    if (canFollowRemoteSwitch) {
+      openPeerVideoSwitchInChat(state, { fromLastState: true });
+      if (window.filmsyncDismissedUrl !== state.url) {
+        showMovieRedirectNotification(state.url, state.pageTitle);
+      }
     }
+    return;
   }
 
   if (isYouTubeAdActive()) {
@@ -2226,6 +2256,9 @@ function sendMediaEvent(isPlaying, currentTime, action = 'event') {
   if (window === window.top && pendingSwitchUrl && areUrlsSameMovie(window.location.href, pendingSwitchUrl)) {
     return;
   }
+  if (window === window.top && !isFirstSync && lastKnownState && lastKnownState.url && isMovieWatchUrl(lastKnownState.url) && isMovieWatchUrl(window.location.href) && !areUrlsSameMovie(window.location.href, lastKnownState.url)) {
+    return;
+  }
 
   // Eğer alt iframe içindeysek ve CSP / üçüncü parti çerez kısıtlaması nedeniyle db veya roomId henüz hazır değilse,
   // medya olayını (seek, play, pause) doğrudan üst pencereye (window.top) röle et!
@@ -2423,7 +2456,13 @@ function startVideoTracking() {
                 senderId: userId,
                 lastUpdated: firebase.database.ServerValue.TIMESTAMP
               });
-              sendSystemMessage(`${username} yeni bölüme/videoya geçti${title ? ': ' + title : '.'}`);
+              sendSystemMessage(`${username} yeni bölüme/videoya geçti${title ? ': ' + title : '.'}`, {
+                actionType: 'video_switch',
+                actionUrl: cleanNewUrl,
+                actionTitle: title || '',
+                senderId: userId,
+                senderName: username || 'Katılımcı'
+              });
             }, 600);
           }
         }
@@ -3216,6 +3255,43 @@ function createChatUI() {
       padding: 5px 12px !important;
       text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6) !important;
     }
+    .filmsync-msg-row.system.filmsync-switch-invite .filmsync-msg-bubble {
+      background: rgba(14, 24, 42, 0.90) !important;
+      border: 1px solid rgba(69, 243, 255, 0.48) !important;
+      color: #ffffff !important;
+      cursor: pointer !important;
+      text-align: left !important;
+      padding: 9px 12px !important;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 14px rgba(69, 243, 255, 0.18) !important;
+      transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease !important;
+    }
+    .filmsync-msg-row.system.filmsync-switch-invite .filmsync-msg-bubble:hover {
+      background: rgba(18, 32, 56, 0.96) !important;
+      border-color: rgba(69, 243, 255, 0.85) !important;
+      transform: translateY(-1px) !important;
+    }
+    .filmsync-chat-goto-sub {
+      display: block !important;
+      margin-top: 4px !important;
+      font-size: 12px !important;
+      color: rgba(255, 255, 255, 0.86) !important;
+      font-weight: 500 !important;
+    }
+    .filmsync-chat-goto-btn {
+      display: inline-flex !important;
+      align-items: center !important;
+      gap: 6px !important;
+      margin-top: 7px !important;
+      padding: 5px 11px !important;
+      border-radius: 9px !important;
+      border: none !important;
+      background: linear-gradient(135deg, #00c6ff, #0072ff) !important;
+      color: #ffffff !important;
+      font-size: 12px !important;
+      font-weight: 700 !important;
+      cursor: pointer !important;
+      box-shadow: 0 4px 12px rgba(0, 114, 255, 0.35) !important;
+    }
 
     /* Salt 1-3 Emojilik Mesajlar İçin Jumbo Emoji Görünümü */
     .filmsync-msg-bubble.jumbo-emoji {
@@ -3798,7 +3874,9 @@ function createChatUI() {
           e.target.closest('.filmsync-react-btn') ||
           e.target.closest('#filmsyncReactMoreBtn') ||
           e.target.closest('#filmsyncInputEmojiBtn') ||
-          e.target.closest('#filmsync-emoji-palette')) {
+          e.target.closest('#filmsync-emoji-palette') ||
+          e.target.closest('.filmsync-switch-invite') ||
+          e.target.closest('.filmsync-chat-goto-btn')) {
         return;
       }
       if (e.target !== messageInput && !e.target.closest('#filmsyncSendBtn')) {
@@ -3867,7 +3945,8 @@ function createChatUI() {
       lastBlockedKeyTimestamp = Date.now();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (e.key === 'Enter') {
+      const isEnterKey = (e.key === 'Enter' || e.code === 'NumpadEnter' || e.keyCode === 13);
+      if (isEnterKey) {
         e.preventDefault();
         sendChatMessage();
       } else if (e.key === 'Escape') {
@@ -3893,6 +3972,14 @@ function createChatUI() {
     messageInput.addEventListener('keypress', (e) => {
       e.stopPropagation();
       e.stopImmediatePropagation();
+      const isEnterKey = (e.key === 'Enter' || e.code === 'NumpadEnter' || e.keyCode === 13);
+      if (isEnterKey && (Date.now() - lastEnterSendTimestamp > 80)) {
+        const liveInput = isElementConnected(messageInput) ? messageInput : document.getElementById('filmsyncMsgInput');
+        if (liveInput && liveInput.value && liveInput.value.trim()) {
+          e.preventDefault();
+          sendChatMessage();
+        }
+      }
     });
   }
 
@@ -4410,7 +4497,7 @@ function removeChatUI() {
 }
 
 function toggleChatPanel() {
-  if (!chatPanel) chatPanel = document.getElementById('filmsync-chat-panel');
+  if (!isElementConnected(chatPanel)) chatPanel = document.getElementById('filmsync-chat-panel');
   if (!chatPanel) return;
 
   const miniToolbar = document.getElementById('filmsync-mini-toolbar');
@@ -4428,7 +4515,7 @@ function toggleChatPanel() {
       miniToolbar.style.opacity = '0';
       miniToolbar.style.pointerEvents = 'none';
     }
-    if (!messageInput) messageInput = document.getElementById('filmsyncMsgInput');
+    if (!isElementConnected(messageInput)) messageInput = document.getElementById('filmsyncMsgInput');
     messageInput?.focus();
     scrollMessageListToBottom();
     if (chatToggleBtn) {
@@ -4479,7 +4566,7 @@ function handleGlobalEnterKey(e) {
     const isSingleChar = (e.key && e.key.length === 1 && !isSpace);
 
     // Chat açıkken veya alfanümerik/enter/escape basıldığında iframe player'a asla kısayol gitmemeli!
-    if (isChatOpenInTop || isSingleChar || isSpace || e.key === 'Enter' || e.key === 'Escape' || e.key === 'Backspace' || e.key === 'Delete' || isArrow) {
+    if (isChatOpenInTop || isSingleChar || isSpace || e.key === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Escape' || e.key === 'Backspace' || e.key === 'Delete' || isArrow) {
       e._filmsyncHandled = true;
       lastBlockedKeyTimestamp = Date.now();
       e.preventDefault();
@@ -4505,8 +4592,8 @@ function handleGlobalEnterKey(e) {
     return;
   }
 
-  if (!chatPanel) chatPanel = document.getElementById('filmsync-chat-panel');
-  if (!messageInput) messageInput = document.getElementById('filmsyncMsgInput');
+  if (!isElementConnected(chatPanel)) chatPanel = document.getElementById('filmsync-chat-panel');
+  if (!isElementConnected(messageInput)) messageInput = document.getElementById('filmsyncMsgInput');
 
   if ((!chatPanel || !messageInput) && roomId && window === window.top) {
     createChatUI();
@@ -4516,10 +4603,18 @@ function handleGlobalEnterKey(e) {
 
   if (!chatPanel || !messageInput) return;
 
-  const activeEl = document.activeElement;
-  const isMessageInput = activeEl && (activeEl === messageInput || activeEl.id === 'filmsyncMsgInput');
-  const isInFilmsyncUI = activeEl && (isMessageInput || (activeEl.closest && activeEl.closest('#filmsync-root')));
   const isChatOpen = !!(chatPanel && chatPanel.classList.contains('active'));
+  const isEnterKey = (e.key === 'Enter' || e.code === 'NumpadEnter' || e.keyCode === 13);
+  const activeEl = document.activeElement;
+  const targetEl = e && e.target;
+  const isMessageInput = Boolean(
+    (activeEl && (activeEl === messageInput || activeEl.id === 'filmsyncMsgInput')) ||
+    (targetEl && (targetEl === messageInput || targetEl.id === 'filmsyncMsgInput'))
+  );
+  const isInFilmsyncUI = Boolean(
+    (activeEl && (isMessageInput || (activeEl.closest && activeEl.closest('#filmsync-root')))) ||
+    (targetEl && targetEl.closest && targetEl.closest('#filmsync-root'))
+  );
   
   // Sadece gerçek metin girişi yapılan harici inputlar (arama kutusu vb.) muaf tutulmalı;
   // Oynatıcı ses/ilerleme çubukları (<input type="range">) veya butonlar metin yazmayı ASLA engellememelidir!
@@ -4586,7 +4681,7 @@ function handleGlobalEnterKey(e) {
     e.stopPropagation();
     e.stopImmediatePropagation();
 
-    if (e.key === 'Enter') {
+    if (isEnterKey) {
       e.preventDefault();
       sendChatMessage();
       return;
@@ -4663,7 +4758,7 @@ function handleGlobalEnterKey(e) {
     e.stopPropagation();
     e.stopImmediatePropagation();
 
-    if (e.key === 'Enter') {
+    if (isEnterKey) {
       e.preventDefault();
       if (messageInput) {
         messageInput.focus();
@@ -4749,7 +4844,7 @@ function handleGlobalEnterKey(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
   // 6. ENTER TUŞU (Sohbet Kapalıyken Paneli Açma):
-  if (e.key === 'Enter') {
+  if (isEnterKey) {
     e._filmsyncHandled = true;
     lastBlockedKeyTimestamp = Date.now();
     e.preventDefault();
@@ -4842,8 +4937,12 @@ function handleGlobalEnterKey(e) {
 }
 
 function sendChatMessage() {
+  if (!isElementConnected(messageInput)) {
+    const liveInput = document.getElementById('filmsyncMsgInput');
+    if (liveInput) messageInput = liveInput;
+  }
   if (!messageInput) return;
-  const text = messageInput.value.trim();
+  const text = (messageInput.value || '').trim();
   if (!text) return;
 
   if (!db && typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length) {
@@ -4852,18 +4951,34 @@ function sendChatMessage() {
   if (!db && roomId) {
     initializeFirebase(firebaseConfig);
   }
-  if (!db) {
+  if (!db && !roomId) {
     Logger.error('[FilmSync] Firebase veritabanı bağlantısı henüz hazır değil.');
     return;
   }
 
-  soundEffects.playSendTap();
+  lastEnterSendTimestamp = Date.now();
+  try { soundEffects.playSendTap(); } catch (e) {}
 
-  db.ref(`rooms/${roomId}/messages`).push({
-    username: username || 'Anonim',
-    message: text,
-    timestamp: firebase.database.ServerValue.TIMESTAMP
-  });
+  if (db && roomId) {
+    db.ref(`rooms/${roomId}/messages`).push({
+      username: username || 'Anonim',
+      message: text,
+      timestamp: firebase.database.ServerValue.TIMESTAMP
+    });
+  } else if (roomId) {
+    fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: username || 'Anonim',
+        message: text,
+        timestamp: Date.now()
+      })
+    }).catch(() => {});
+  } else {
+    return;
+  }
+
   messageInput.value = '';
   const sendBtn = document.getElementById('filmsyncSendBtn');
   if (sendBtn) {
@@ -4880,14 +4995,98 @@ function sendChatMessage() {
   startAutoHideTimer(AUTO_HIDE_DELAY);
 }
 
-function sendSystemMessage(text) {
+function sendSystemMessage(text, extraData = {}) {
   if (!db || !roomId) return;
-  db.ref(`rooms/${roomId}/messages`).push({
+  const payload = {
     username: 'Sistem',
     message: text,
     timestamp: firebase.database.ServerValue.TIMESTAMP,
     isSystem: true
-  });
+  };
+  if (extraData && typeof extraData === 'object') {
+    Object.keys(extraData).forEach((k) => {
+      if (extraData[k] !== undefined && extraData[k] !== null && extraData[k] !== '') {
+        payload[k] = extraData[k];
+      }
+    });
+  }
+  db.ref(`rooms/${roomId}/messages`).push(payload);
+}
+
+function navigateToPartyVideo(targetUrl) {
+  const cleanUrl = normalizeMovieUrl(targetUrl || '') || targetUrl || '';
+  if (!cleanUrl || isEmbedUrl(cleanUrl)) return;
+  window.filmsyncDismissedUrl = '';
+  pendingSwitchUrl = '';
+  activePartyUrl = cleanUrl;
+  lastTrackedLocationHref = cleanUrl;
+  const toastEl = document.getElementById('filmsync-redirect-toast');
+  if (toastEl) {
+    try { toastEl.remove(); } catch (e) {}
+  }
+  try {
+    chrome.storage.local.set({ activePartyUrl: cleanUrl, lastDispatchTs: Date.now() });
+  } catch (e) {}
+  try {
+    chrome.runtime.sendMessage({ type: 'redirect-tab', url: cleanUrl }, () => {
+      if (chrome.runtime.lastError && window.location) {
+        window.location.href = cleanUrl;
+      }
+    });
+  } catch (e) {
+    try { window.location.href = cleanUrl; } catch (err) {}
+  }
+}
+
+function openPeerVideoSwitchInChat(state, opts = {}) {
+  if (!state || !state.url || isEmbedUrl(state.url)) return;
+  if (window !== window.top) return;
+  if (areUrlsSameMovie(window.location.href, state.url)) return;
+  const cleanTargetUrl = normalizeMovieUrl(state.url) || state.url;
+
+  if (!document.getElementById('filmsync-root') && roomId && isActivePartyTab) {
+    createChatUI();
+    startUIKeeper();
+  }
+
+  const ensureLocalInviteIfMissing = () => {
+    const hasInviteForTarget = Array.from(roomMessagesMap.values()).some((m) =>
+      m && m.isSystem && m.actionUrl && areUrlsSameMovie(m.actionUrl, cleanTargetUrl)
+    );
+    const localKey = `local_switch_${cleanTargetUrl}`;
+    if (!hasInviteForTarget && !renderedMessageKeys.has(localKey)) {
+      const peerLabel = state.senderName || 'Arkadaşın';
+      const titleSuffix = state.pageTitle ? `: ${state.pageTitle}` : '.';
+      appendMessage({
+        key: localKey,
+        username: 'Sistem',
+        message: `${peerLabel} yeni bölüme/videoya geçti${titleSuffix}`,
+        isSystem: true,
+        actionType: 'video_switch',
+        actionUrl: cleanTargetUrl,
+        actionTitle: state.pageTitle || '',
+        senderId: state.senderId || 'peer',
+        senderName: peerLabel,
+        timestamp: Date.now()
+      });
+    }
+  };
+
+  if (opts.fromLastState) {
+    setTimeout(() => {
+      ensureLocalInviteIfMissing();
+      openChatPanelAndFocus(false);
+      panelForceOpenUntil = Date.now() + 12000;
+      startAutoHideTimer(12000);
+      scrollMessageListToBottom();
+    }, 250);
+  } else {
+    ensureLocalInviteIfMissing();
+    openChatPanelAndFocus(false);
+    panelForceOpenUntil = Date.now() + 12000;
+    startAutoHideTimer(12000);
+    scrollMessageListToBottom();
+  }
 }
 
 function isElementConnected(el) {
@@ -4925,6 +5124,11 @@ function upsertRoomMessage(key, rawMsg) {
     username: (rawMsg && rawMsg.username) || 'Anonim',
     message: (rawMsg && rawMsg.message) || '',
     isSystem: !!(rawMsg && rawMsg.isSystem),
+    actionType: (rawMsg && rawMsg.actionType) || '',
+    actionUrl: (rawMsg && rawMsg.actionUrl) || '',
+    actionTitle: (rawMsg && rawMsg.actionTitle) || '',
+    senderId: (rawMsg && rawMsg.senderId) || '',
+    senderName: (rawMsg && rawMsg.senderName) || '',
     timestamp: (rawMsg && typeof rawMsg.timestamp === 'number') ? rawMsg.timestamp : Date.now()
   };
   if (key) {
@@ -4978,14 +5182,14 @@ function syncMessagesFromFirebase() {
 
 function appendMessage(payload) {
   if (!payload) return;
-  const { key, username: msgUser, message, isSystem, timestamp } = payload;
+  const { key, username: msgUser, message, isSystem, actionType, actionUrl, actionTitle, senderId, senderName, timestamp } = payload;
   if (key) {
-    upsertRoomMessage(key, { username: msgUser, message, isSystem, timestamp });
+    upsertRoomMessage(key, { username: msgUser, message, isSystem, actionType, actionUrl, actionTitle, senderId, senderName, timestamp });
   }
   const liveList = getLiveMessageList();
   if (!liveList) {
     if (!key) {
-      messagesQueue.push({ username: msgUser, message, isSystem, timestamp });
+      messagesQueue.push({ username: msgUser, message, isSystem, actionType, actionUrl, actionTitle, senderId, senderName, timestamp });
       if (messagesQueue.length > 50) messagesQueue.shift();
     }
     return;
@@ -5002,7 +5206,44 @@ function appendMessage(payload) {
     row.classList.add('system');
     const systemBubble = document.createElement('div');
     systemBubble.className = 'filmsync-msg-bubble';
-    systemBubble.textContent = message;
+    const isVideoSwitch = Boolean(
+      actionType === 'video_switch' ||
+      (typeof message === 'string' && message.includes('yeni bölüme/videoya geçti'))
+    );
+    const resolvedTargetUrl = (actionUrl || (isVideoSwitch && lastKnownState && lastKnownState.url) || '').trim();
+    const isFromSelf = senderId
+      ? senderId === userId
+      : Boolean(message && username && typeof message === 'string' && message.startsWith(username + ' '));
+
+    if (isVideoSwitch && resolvedTargetUrl && !isEmbedUrl(resolvedTargetUrl) && !isFromSelf) {
+      row.classList.add('filmsync-switch-invite');
+      const mainText = document.createElement('div');
+      mainText.textContent = message;
+      const subText = document.createElement('span');
+      subText.className = 'filmsync-chat-goto-sub';
+      subText.textContent = 'Arkadaşın yeni videoya geçti, sen de geçmek istiyor musun?';
+      const gotoBtn = document.createElement('button');
+      gotoBtn.type = 'button';
+      gotoBtn.className = 'filmsync-chat-goto-btn';
+      gotoBtn.setAttribute('data-target-url', resolvedTargetUrl);
+      gotoBtn.textContent = '🎬 Bu Videoya Geç →';
+
+      const handleFollowClick = (ev) => {
+        if (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+        navigateToPartyVideo(resolvedTargetUrl);
+      };
+      gotoBtn.addEventListener('click', handleFollowClick);
+      systemBubble.addEventListener('click', handleFollowClick);
+
+      systemBubble.appendChild(mainText);
+      systemBubble.appendChild(subText);
+      systemBubble.appendChild(gotoBtn);
+    } else {
+      systemBubble.textContent = message;
+    }
     row.appendChild(systemBubble);
   } else {
     const isSelf = msgUser === username;
@@ -5103,8 +5344,8 @@ function showNotificationToast(sender, text) {
 
 // --- 🎬 YENİ BÖLÜM / FİLM BİLGİLENDİRME BİLDİRİMİ (GERİ SAYIMLI, SIFIR OTOMATİK YÖNLENDİRME) ---
 function showMovieRedirectNotification(targetUrl, targetTitle = '') {
-  // 1. Oda sahibi (host) kesinlikle bildirim almaz ve yönlendirilmez (Host serbestçe gezinir)
-  if (userId && hostId && userId === hostId) return;
+  // Sadece Host modunda oda sahibi otomatik yönlendirme bildirimi almaz; açık modda herkes arkadaşını takip edebilir
+  if (hostOnly && userId && hostId && userId === hostId) return;
   if (isEmbedUrl(targetUrl)) {
     Logger.log('[FilmSync] Hedef URL bir embed adresi olduğundan yönlendirme toastu engellendi:', targetUrl);
     return;
@@ -5177,10 +5418,9 @@ function showMovieRedirectNotification(targetUrl, targetTitle = '') {
   toast.addEventListener('click', () => {
     isDismissed = true;
     clearInterval(countInterval);
-    window.filmsyncDismissedUrl = targetUrl;
     toast.classList.remove('active');
     setTimeout(() => toast.remove(), 350);
-    chrome.runtime.sendMessage({ type: 'redirect-tab', url: normalizeMovieUrl(targetUrl) });
+    navigateToPartyVideo(targetUrl);
   });
 
   toast.appendChild(closeBtn);
@@ -6039,7 +6279,7 @@ window.addEventListener('message', (event) => {
 
     try { window.focus(); } catch (e) {}
     if (!chatPanel) chatPanel = document.getElementById('filmsync-chat-panel');
-    if (!messageInput) messageInput = document.getElementById('filmsyncMsgInput');
+    if (!isElementConnected(messageInput)) messageInput = document.getElementById('filmsyncMsgInput');
     if ((!chatPanel || !messageInput) && roomId) {
       createChatUI();
       chatPanel = document.getElementById('filmsync-chat-panel');

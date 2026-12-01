@@ -96,7 +96,7 @@
     }
     if (isChatOpen) return true;
     if (isSpace) return false;
-    if (e.key === 'Enter' || e.key === 'Backspace' || (e.key && e.key.length === 1)) return true;
+    if (e.key === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Backspace' || (e.key && e.key.length === 1)) return true;
     return false;
   }
 

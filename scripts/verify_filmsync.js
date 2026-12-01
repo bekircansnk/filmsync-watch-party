@@ -3534,7 +3534,8 @@ async function runTest77() {
   await runTest80();
   await runTest81();
   await runTest82();
-  console.log('\n🎉 TÜM TESTLER (82/82) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+  await runTest83();
+  console.log('\n🎉 TÜM TESTLER (83/83) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
 }
 
 // TEST 78: Canlı VM 2-İstemcili Co-Controller, Heartbeat Yarışı, Buffering Pause & Metadata PATCH Koruması (v1.5.2)
@@ -4153,15 +4154,15 @@ async function runTest80() {
   assert(popupJs.includes("chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId', 'hostOnly']"), 'Odadan ayrılırken hostOnly temizlenmeli');
   assert(bgJs.includes('forceSync: false'), 'background.js sekme aktivasyonunda (onActivated) gereksiz forceSync tetiklememeli');
 
-  assert.strictEqual(manifest.version, '1.6', 'manifest.json v1.6 olmalı');
-  assert(/^\d+\.\d+$/.test(manifest.version), 'Sürüm numarası iki haneli (örn. 1.6) olmalı');
-  assert.strictEqual(pkg.version, '1.6', 'package.json v1.6 olmalı');
-  assert.strictEqual(extVer.version, '1.6', 'extension/version.json v1.6 olmalı');
-  assert.strictEqual(docsVer.version, '1.6', 'docs/version.json v1.6 olmalı');
+  assert.strictEqual(manifest.version, '1.7', 'manifest.json v1.7 olmalı');
+  assert(/^\d+\.\d+$/.test(manifest.version), 'Sürüm numarası iki haneli (örn. 1.7) olmalı');
+  assert.strictEqual(pkg.version, '1.7', 'package.json v1.7 olmalı');
+  assert.strictEqual(extVer.version, '1.7', 'extension/version.json v1.7 olmalı');
+  assert.strictEqual(docsVer.version, '1.7', 'docs/version.json v1.7 olmalı');
   const zipSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
-  assert.strictEqual(docsVer.sha256, zipSha, 'v1.6 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
+  assert.strictEqual(docsVer.sha256, zipSha, 'v1.7 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
 
-  console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.6 Bütünlük Doğrulaması Başarılı.');
+  console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.7 Bütünlük Doğrulaması Başarılı.');
 }
 
 function createMultiTabExtensionHarness() {
@@ -4213,11 +4214,22 @@ function createMultiTabExtensionHarness() {
     }
   };
   const dbWatchers = [];
+  const childAddedWatchers = [];
 
   function notifyDbWatchers(roomId, field) {
     dbWatchers.forEach((w) => {
       if (w.roomId === roomId && w.field === field) {
         w.cb({ val: () => JSON.parse(JSON.stringify(firebaseRooms[roomId][field])) });
+      }
+    });
+  }
+
+  function pushRemoteMessage(roomId, key, msgPayload) {
+    if (!firebaseRooms[roomId]) return;
+    firebaseRooms[roomId].messages[key] = msgPayload;
+    childAddedWatchers.forEach((w) => {
+      if (w.roomId === roomId && w.field === 'messages') {
+        w.cb({ key, val: () => JSON.parse(JSON.stringify(msgPayload)) });
       }
     });
   }
@@ -4415,7 +4427,7 @@ function createMultiTabExtensionHarness() {
   const bgChrome = {
     runtime: {
       lastError: null,
-      getManifest: () => ({ version: '1.6' }),
+      getManifest: () => ({ version: '1.7' }),
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
       onMessage: { addListener: (fn) => { bgMessageListener = fn; } },
@@ -4558,7 +4570,16 @@ function createMultiTabExtensionHarness() {
           },
           remove: () => Promise.resolve(),
           onDisconnect: () => ({ remove: () => Promise.resolve(), update: () => Promise.resolve() }),
-          limitToLast: () => ({ once: () => Promise.resolve({ val: () => null }), on: () => {} })
+          limitToLast: () => ({
+            once: () => Promise.resolve({ val: () => null }),
+            off: () => {},
+            on: (ev, cb) => {
+              const m = String(p).match(/^rooms\/([^/]+)\/messages$/);
+              if (m && ev === 'child_added') {
+                childAddedWatchers.push({ roomId: m[1], field: 'messages', cb });
+              }
+            }
+          })
         })
       }), { ServerValue: { TIMESTAMP: Date.now() }, forceWebSockets: () => {} })
     };
@@ -4601,6 +4622,8 @@ function createMultiTabExtensionHarness() {
     fetchLogs,
     injectCalls,
     tabMessagesLog,
+    notifyDbWatchers,
+    pushRemoteMessage,
     mountTab,
     triggerUpdated: (tabId, status, url, title) => {
       const t = tabsMap.get(tabId);
@@ -4742,5 +4765,246 @@ async function runTest82() {
   assert.strictEqual(h.firebaseRooms.GRQS.lastState.url, 'https://www.youtube.com/watch?v=RECOMMENDED_D', 'Onay verilince Firebase oda URL’si RECOMMENDED_D olarak güncellenmeli');
 
   console.log('✅ Test 82: Canlı Çok-Videolu VM — Yeni Sekmede & Aynı Sekmede Onaysız Video Geçişi Engeli ve Onay Akışı Başarılı.');
+}
+
+// TEST 83: Canlı VM — Enter/NumpadEnter Gönderimi, Arkadaş Video Değişiminde Sohbette Tıklanabilir Davet & Popup "Filme Git" URL Geçişi
+async function runTest83() {
+  const assert = require('assert');
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  // 1. Enter & NumpadEnter sohbet gönderimi (Canlı element + focus/target kontrolü)
+  const h = createMultiTabExtensionHarness();
+  const tab100 = h.mountTab(100, 'https://www.youtube.com/watch?v=PARTY_A', 'Parti Videosu A - YouTube');
+  await new Promise(r => setTimeout(r, 10));
+  const inputEl = tab100.elementsById['filmsyncMsgInput'];
+  assert(!!inputEl, 'Tab 100 içinde #filmsyncMsgInput hazır olmalı');
+  tab100.doc.activeElement = inputEl;
+  inputEl.value = 'eeeeenter yapı';
+
+  const enterEv = {
+    key: 'Enter',
+    code: 'NumpadEnter',
+    keyCode: 13,
+    target: inputEl,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {}
+  };
+  (tab100.windowListeners.keydown || []).forEach(fn => fn(enterEv));
+
+  const sentMsgs = Object.values(h.firebaseRooms.GRQS.messages);
+  assert(sentMsgs.some(m => m && m.message === 'eeeeenter yapı'), 'NumpadEnter / Enter basıldığında mesaj Firebase rooms/GRQS/messages içine yazılmalı');
+  assert.strictEqual(inputEl.value, '', 'Mesaj gönderildikten sonra input temizlenmeli');
+
+  // 2. Arkadaş (evo) yeni videoya geçtiğinde Host Bekir'in sohbeti açılmalı + tıklanabilir butonla yeni videoya geçebilmeli
+  const chatPanel = tab100.elementsById['filmsync-chat-panel'];
+  chatPanel.classList.remove('active');
+  const msgListEl = tab100.elementsById['filmsync-messages'];
+  assert(!!msgListEl, 'Mesaj listesi DOM üzerinde olmalı');
+
+  const NEW_VIDEO_URL = 'https://www.youtube.com/watch?v=NEW_VIDEO_B';
+  h.firebaseRooms.GRQS.lastState = {
+    url: NEW_VIDEO_URL,
+    pageTitle: 'Obaya Geldik Obuaaa',
+    platformName: 'YouTube',
+    isPlaying: true,
+    currentTime: 0,
+    action: 'url_change',
+    senderId: 'usr_evo',
+    lastUpdated: Date.now()
+  };
+  h.notifyDbWatchers('GRQS', 'lastState');
+
+  h.pushRemoteMessage('GRQS', 'msg_switch_evo', {
+    username: 'Sistem',
+    message: 'evo yeni bölüme/videoya geçti: Obaya Geldik Obuaaa',
+    isSystem: true,
+    actionType: 'video_switch',
+    actionUrl: NEW_VIDEO_URL,
+    actionTitle: 'Obaya Geldik Obuaaa',
+    senderId: 'usr_evo',
+    senderName: 'evo',
+    timestamp: Date.now()
+  });
+
+  // Sohbetin child_added anında gecikmesiz (senkron) açıldığını doğrula
+  assert.strictEqual(chatPanel.classList.contains('active'), true, 'Arkadaş yeni videoya geçtiğinde karşı tarafın sohbeti otomatik açılmalı');
+
+  // Tıklanabilir davet satırını & "🎬 Bu Videoya Geç →" butonunu bul
+  const inviteRows = msgListEl.children.filter(r => r && r.classList && r.classList.contains('filmsync-switch-invite'));
+  assert(inviteRows.length >= 1, 'Sohbet içinde tıklanabilir filmsync-switch-invite satırı oluşturulmalı');
+
+  let gotoBtn = null;
+  const findGotoBtn = (node) => {
+    if (!node || gotoBtn) return;
+    if ((node.classList && node.classList.contains('filmsync-chat-goto-btn')) || (node.className && String(node.className).includes('filmsync-chat-goto-btn'))) {
+      gotoBtn = node;
+      return;
+    }
+    (node.children || []).forEach(findGotoBtn);
+  };
+  findGotoBtn(inviteRows[0]);
+  assert(!!gotoBtn, 'Sohbet davet kartı içinde "🎬 Bu Videoya Geç →" butonu bulunmalı');
+  assert.strictEqual(gotoBtn.getAttribute('data-target-url'), NEW_VIDEO_URL, 'Buton hedef URL olarak NEW_VIDEO_URL taşımalı');
+
+  // Butona tıkla -> tab 100 URL'si NEW_VIDEO_URL olarak güncellenmeli
+  gotoBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.strictEqual(h.tabsMap.get(100).url, NEW_VIDEO_URL, 'Sohbetteki geçiş butonuna tıklandığında aktif parti sekmesi yeni videoya yönlenmeli');
+  assert.strictEqual(h.storageState.activePartyUrl, NEW_VIDEO_URL, 'Sohbetteki geçiş onayı sonrası activePartyUrl güncellenmeli');
+
+  // 3. Popup "Filme Git 🎬" (btnGoToMovie) Canlı VM Testi: activeTabId (100) eski videodaysa yeni videoya URL ile geçmeli!
+  const popupJsCode = fs.readFileSync(path.join(__dirname, '../extension/popup.js'), 'utf8');
+  const popupElements = {};
+  function makePopupEl(id) {
+    const classes = new Set();
+    const attrs = {};
+    const listeners = {};
+    const el = {
+      id,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      checked: false,
+      disabled: false,
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        contains: (c) => classes.has(c),
+        toggle: (c, f) => { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); }
+      },
+      style: {},
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] || null,
+      addEventListener: (t, fn) => { if (!listeners[t]) listeners[t] = []; listeners[t].push(fn); },
+      click: () => { (listeners.click || []).forEach(fn => fn({ preventDefault: () => {}, stopPropagation: () => {} })); },
+      appendChild: () => {},
+      querySelector: () => makePopupEl('sub'),
+      querySelectorAll: () => [],
+      focus: () => {},
+      select: () => {},
+      scrollIntoView: () => {}
+    };
+    popupElements[id] = el;
+    return el;
+  }
+
+  let popupTabUpdateCalls = [];
+  let popupClosed = false;
+  let popupStorage = {
+    roomId: 'GRQS',
+    username: 'Bekir',
+    userId: 'usr_bekir',
+    hostId: 'usr_bekir',
+    hostOnly: false,
+    activeTabId: 100,
+    activePartyUrl: 'https://www.youtube.com/watch?v=PARTY_A'
+  };
+  let liveTabs = {
+    100: { id: 100, url: 'https://www.youtube.com/watch?v=PARTY_A', windowId: 1, active: true }
+  };
+
+  const popupDocListeners = {};
+  const popupWin = {
+    close: () => { popupClosed = true; },
+    addEventListener: () => {}
+  };
+  const popupDoc = {
+    addEventListener: (t, fn) => { if (!popupDocListeners[t]) popupDocListeners[t] = []; popupDocListeners[t].push(fn); },
+    getElementById: (id) => popupElements[id] || makePopupEl(id),
+    querySelector: () => makePopupEl('q'),
+    querySelectorAll: () => [],
+    createElement: (tag) => makePopupEl(tag),
+    execCommand: () => true
+  };
+  const popupSandbox = {
+    window: popupWin,
+    document: popupDoc,
+    URL,
+    Date,
+    Math,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    localStorage: { length: 0, key: () => null, removeItem: () => {} },
+    sessionStorage: { removeItem: () => {} },
+    fetch: (url) => {
+      if (String(url).includes('/lastState/url.json')) {
+        return Promise.resolve({ ok: true, json: async () => NEW_VIDEO_URL });
+      }
+      if (String(url).includes('/rooms/GRQS.json')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            hostId: 'usr_bekir',
+            hostOnly: false,
+            lastState: { url: NEW_VIDEO_URL, pageTitle: 'Obaya Geldik Obuaaa', platformName: 'YouTube' },
+            users: { usr_bekir: { username: 'Bekir', avatar: '🍿' } }
+          })
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    },
+    firebase: {
+      apps: [{}],
+      initializeApp: () => {},
+      database: Object.assign(() => ({
+        ref: () => ({
+          on: () => {},
+          off: () => {},
+          once: () => Promise.resolve({ val: () => NEW_VIDEO_URL })
+        })
+      }), { forceWebSockets: () => {} })
+    },
+    chrome: {
+      runtime: {
+        lastError: null,
+        getManifest: () => ({ version: '1.7' }),
+        sendMessage: (m, cb) => { if (cb) cb({ status: 'ok' }); }
+      },
+      windows: { update: () => {} },
+      storage: {
+        local: {
+          get: (keys, cb) => cb({ ...popupStorage }),
+          set: (obj, cb) => { Object.assign(popupStorage, obj); if (cb) cb(); },
+          remove: () => {}
+        }
+      },
+      tabs: {
+        get: (id, cb) => cb(liveTabs[id] ? { ...liveTabs[id] } : null),
+        query: (q, cb) => cb([liveTabs[100]]),
+        sendMessage: (id, msg, optsOrCb, maybeCb) => {
+          const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+          if (cb) cb({ alive: true, hasUI: true, roomId: 'GRQS' });
+        },
+        update: (id, props, cb) => {
+          popupTabUpdateCalls.push({ id, props });
+          if (liveTabs[id]) Object.assign(liveTabs[id], props);
+          if (cb) cb(liveTabs[id]);
+        }
+      }
+    }
+  };
+  vm.runInNewContext(popupJsCode, popupSandbox);
+  (popupDocListeners.DOMContentLoaded || []).forEach(fn => fn());
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.strictEqual(popupElements['btnGoToMovie'].classList.contains('hidden'), false, 'Oda yeni videoya geçtiğinde Popup içinde "Filme Git" butonu görünür olmalı');
+  popupElements['btnGoToMovie'].click();
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.strictEqual(popupTabUpdateCalls.length, 1, 'Popup "Filme Git" chrome.tabs.update çağırmalı');
+  assert.strictEqual(popupTabUpdateCalls[0].id, 100, 'Popup "Filme Git" mevcut parti sekmesini (100) güncellemeli');
+  assert.strictEqual(popupTabUpdateCalls[0].props.url, NEW_VIDEO_URL, 'Popup "Filme Git" aktif sekmeyi odaklamakla kalmayıp hedef video URL’sine (NEW_VIDEO_URL) yönlendirmeli');
+  assert.strictEqual(popupStorage.activePartyUrl, NEW_VIDEO_URL, 'Popup "Filme Git" sonrası activePartyUrl NEW_VIDEO_URL olarak güncellenmeli');
+  assert.strictEqual(popupClosed, true, 'Popup yönlendirme sonrası kapanmalı');
+
+  console.log('✅ Test 83: Canlı VM — Enter/NumpadEnter Gönderimi, Sohbette Tıklanabilir Video Geçiş Daveti & Popup "Filme Git" URL Geçişi Başarılı.');
 }
 

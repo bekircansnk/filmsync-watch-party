@@ -141,6 +141,69 @@ function isMovieWatchUrl(url) {
   );
 }
 
+function normalizeMovieUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('youtube.com')) {
+      const v = parsed.searchParams.get('v');
+      if (v) return `https://www.youtube.com/watch?v=${v}`;
+      if (parsed.pathname.startsWith('/shorts/')) {
+        const sid = parsed.pathname.split('/')[2];
+        if (sid) return `https://www.youtube.com/shorts/${sid}`;
+      }
+      return parsed.origin + parsed.pathname;
+    }
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+      if (id) return `https://www.youtube.com/watch?v=${id}`;
+    }
+    if (host.includes('netflix.com') && parsed.pathname.includes('/watch')) {
+      const m = parsed.pathname.match(/\/watch\/(\d+)/);
+      if (m && m[1]) return `https://www.netflix.com/watch/${m[1]}`;
+      return parsed.origin + parsed.pathname;
+    }
+    if (host.includes('primevideo.com') || host.includes('amazon.')) {
+      const m = parsed.pathname.match(/\/(?:detail|dp|watch)\/([A-Z0-9]{10})/i);
+      if (m && m[1]) return `https://www.primevideo.com/detail/${m[1].toUpperCase()}`;
+      return parsed.origin + parsed.pathname;
+    }
+    return parsed.origin + parsed.pathname + parsed.search;
+  } catch (e) {
+    return rawUrl;
+  }
+}
+
+function areUrlsSameMovie(urlA, urlB) {
+  if (!urlA || !urlB) return false;
+  const na = normalizeMovieUrl(urlA);
+  const nb = normalizeMovieUrl(urlB);
+  if (na && nb && na === nb) return true;
+  try {
+    const ua = new URL(urlA);
+    const ub = new URL(urlB);
+    const ha = ua.hostname.toLowerCase();
+    const hb = ub.hostname.toLowerCase();
+    if ((ha.includes('youtube') || ha === 'youtu.be') && (hb.includes('youtube') || hb === 'youtu.be')) {
+      const va = ua.searchParams.get('v') || (ha === 'youtu.be' ? ua.pathname.split('/')[1] : null);
+      const vb = ub.searchParams.get('v') || (hb === 'youtu.be' ? ub.pathname.split('/')[1] : null);
+      return !!(va && vb && va === vb);
+    }
+    if (ha.includes('netflix.com') && hb.includes('netflix.com')) {
+      const wa = (ua.pathname.match(/\/watch\/(\d+)/) || [])[1];
+      const wb = (ub.pathname.match(/\/watch\/(\d+)/) || [])[1];
+      if (wa && wb) return wa === wb;
+    }
+    if ((ha.includes('primevideo.com') || ha.includes('amazon.')) && (hb.includes('primevideo.com') || hb.includes('amazon.'))) {
+      const aa = (ua.pathname.match(/\/(?:detail|dp|watch)\/([A-Z0-9]{10})/i) || [])[1];
+      const ab = (ub.pathname.match(/\/(?:detail|dp|watch)\/([A-Z0-9]{10})/i) || [])[1];
+      if (aa && ab) return aa.toUpperCase() === ab.toUpperCase();
+    }
+  } catch (e) {}
+  return false;
+}
+
 function copyToClipboard(text) {
   try {
     const dummy = document.createElement("textarea");
@@ -268,7 +331,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCheckUpdate = document.getElementById('btnCheckUpdate');
 
   let latestUpdateInfo = null;
-  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.6';
+  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.7';
 
   function renderUpdateBanner(info) {
     const curVer = (info && info.currentVersion) || manifestVersion;
@@ -939,12 +1002,24 @@ document.addEventListener('DOMContentLoaded', () => {
   btnGoToMovie.addEventListener('click', () => {
     if (!currentRoomId) return;
     const focusOrNavigateTab = (targetUrl) => {
+      const cleanTargetUrl = normalizeMovieUrl(targetUrl || '') || targetUrl || '';
       chrome.storage.local.get(['activeTabId'], (st) => {
         const storedTabId = st && st.activeTabId;
         if (storedTabId) {
           chrome.tabs.get(storedTabId, (existingTab) => {
             if (!chrome.runtime.lastError && existingTab) {
-              chrome.tabs.update(storedTabId, { active: true }, () => {
+              const needsNavigation = Boolean(cleanTargetUrl && !areUrlsSameMovie(existingTab.url || '', cleanTargetUrl));
+              const updateProps = needsNavigation
+                ? { active: true, url: cleanTargetUrl }
+                : { active: true };
+              if (needsNavigation) {
+                chrome.storage.local.set({
+                  activeTabId: storedTabId,
+                  activePartyUrl: cleanTargetUrl,
+                  lastDispatchTs: Date.now()
+                });
+              }
+              chrome.tabs.update(storedTabId, updateProps, () => {
                 if (existingTab.windowId && chrome.windows && chrome.windows.update) {
                   try { chrome.windows.update(existingTab.windowId, { focused: true }); } catch (e) {}
                 }
@@ -952,11 +1027,15 @@ document.addEventListener('DOMContentLoaded', () => {
               });
               return;
             }
-            if (targetUrl) {
+            if (cleanTargetUrl) {
               chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
                 if (tabs[0]) {
-                  chrome.storage.local.set({ activeTabId: tabs[0].id });
-                  chrome.tabs.update(tabs[0].id, { url: targetUrl }, () => {
+                  chrome.storage.local.set({
+                    activeTabId: tabs[0].id,
+                    activePartyUrl: cleanTargetUrl,
+                    lastDispatchTs: Date.now()
+                  });
+                  chrome.tabs.update(tabs[0].id, { url: cleanTargetUrl }, () => {
                     window.close();
                   });
                 }
@@ -965,11 +1044,15 @@ document.addEventListener('DOMContentLoaded', () => {
           });
           return;
         }
-        if (targetUrl) {
+        if (cleanTargetUrl) {
           chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
             if (tabs[0]) {
-              chrome.storage.local.set({ activeTabId: tabs[0].id });
-              chrome.tabs.update(tabs[0].id, { url: targetUrl }, () => {
+              chrome.storage.local.set({
+                activeTabId: tabs[0].id,
+                activePartyUrl: cleanTargetUrl,
+                lastDispatchTs: Date.now()
+              });
+              chrome.tabs.update(tabs[0].id, { url: cleanTargetUrl }, () => {
                 window.close();
               });
             }
@@ -1239,15 +1322,20 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-      if (tabs[0]) {
-        const currentUrl = tabs[0].url;
-        if (currentUrl !== targetUrl) {
-          btnGoToMovie.classList.remove('hidden');
-        } else {
-          btnGoToMovie.classList.add('hidden');
+    chrome.storage.local.get(['activeTabId'], (st) => {
+      const storedTabId = st && st.activeTabId;
+      chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+        if (tabs[0]) {
+          const currentUrl = tabs[0].url || '';
+          const isOnPartyTab = !storedTabId || tabs[0].id === storedTabId;
+          const isSameVideo = areUrlsSameMovie(currentUrl, targetUrl) || currentUrl === targetUrl;
+          if (!isOnPartyTab || !isSameVideo) {
+            btnGoToMovie.classList.remove('hidden');
+          } else {
+            btnGoToMovie.classList.add('hidden');
+          }
         }
-      }
+      });
     });
   }
 
