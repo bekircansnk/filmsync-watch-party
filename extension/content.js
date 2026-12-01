@@ -115,6 +115,11 @@ let lastHostOnlyToastTimestamp = 0;
 let pendingPauseVerifyTimer = null;
 let lastUserPlayerInteractionTs = 0;
 let listenersAttachedToCurrentVideo = false;
+let myKnownTabId = null;
+let isActivePartyTab = false;
+let activePartyUrl = '';
+let pendingSwitchUrl = '';
+const dismissedSwitchUrls = new Set();
 
 function markLocalUserAction(type) {
   lastLocalUserActionTimestamp = Date.now();
@@ -875,10 +880,173 @@ function handleDizipalSearchBypass() {
   return false;
 }
 
+function removeVideoSwitchPrompt() {
+  try {
+    const existing = document.getElementById('filmsync-switch-prompt');
+    if (existing) existing.remove();
+  } catch (e) {}
+}
+
+function deactivateAsNonPartyTab() {
+  isActivePartyTab = false;
+  pendingSwitchUrl = '';
+  roomId = null;
+  removeVideoListeners();
+  removeChatUI();
+  cleanupFirebase(false);
+  syncRoomAttributeToDOM();
+  broadcastChatState(false);
+}
+
+function showVideoSwitchConfirmationPrompt(targetUrl, targetTitle, platformName, source = 'other-tab') {
+  if (window !== window.top) return;
+  const cleanUrl = normalizeMovieUrl(targetUrl || window.location.href);
+  if (!cleanUrl || dismissedSwitchUrls.has(cleanUrl)) return;
+
+  const existing = document.getElementById('filmsync-switch-prompt');
+  if (existing && existing.getAttribute('data-target-url') === cleanUrl) return;
+  if (existing) existing.remove();
+
+  const rawTitle = (targetTitle || '').trim();
+  const displayTitle = (rawTitle.length > 64 ? rawTitle.slice(0, 61) + '...' : rawTitle) || (platformName || 'Bu video');
+  const resolvedPlatform = platformName || detectPlatformName(cleanUrl);
+
+  const card = document.createElement('div');
+  card.id = 'filmsync-switch-prompt';
+  card.setAttribute('data-target-url', cleanUrl);
+  card.setAttribute('data-source', source);
+  card.setAttribute('style', [
+    'position: fixed',
+    'top: 20px',
+    'right: 20px',
+    'z-index: 2147483647',
+    'width: 340px',
+    'max-width: calc(100vw - 32px)',
+    'background: rgba(14, 18, 28, 0.90)',
+    'backdrop-filter: blur(20px) saturate(180%)',
+    '-webkit-backdrop-filter: blur(20px) saturate(180%)',
+    'border: 1px solid rgba(255, 255, 255, 0.16)',
+    'border-radius: 16px',
+    'padding: 14px 16px',
+    'color: #ffffff',
+    'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    'font-size: 14px',
+    'line-height: 1.45',
+    'box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+    'pointer-events: auto'
+  ].join(' !important; ') + ' !important;');
+
+  const headerRow = document.createElement('div');
+  headerRow.setAttribute('style', 'display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; margin-bottom: 6px !important;');
+
+  const badge = document.createElement('span');
+  badge.setAttribute('style', 'font-size: 12px !important; font-weight: 700 !important; color: #ff6b81 !important; letter-spacing: 0.2px !important;');
+  badge.textContent = '🎬 Film Partisi · Yeni Video Algılandı';
+
+  const closeX = document.createElement('button');
+  closeX.id = 'filmsyncSwitchDismissX';
+  closeX.type = 'button';
+  closeX.title = 'Kapat';
+  closeX.setAttribute('style', 'width: 24px !important; height: 24px !important; border-radius: 50% !important; background: rgba(255, 255, 255, 0.08) !important; border: 1px solid rgba(255, 255, 255, 0.16) !important; color: #fff !important; font-size: 12px !important; line-height: 1 !important; cursor: pointer !important; display: flex !important; align-items: center !important; justify-content: center !important;');
+  closeX.textContent = '✕';
+
+  headerRow.appendChild(badge);
+  headerRow.appendChild(closeX);
+
+  const titleEl = document.createElement('div');
+  titleEl.setAttribute('style', 'font-size: 14px !important; font-weight: 700 !important; color: #ffffff !important; margin-bottom: 4px !important; word-break: break-word !important;');
+  titleEl.textContent = `"${displayTitle}" videosuna geçilsin mi?`;
+
+  const descEl = document.createElement('div');
+  descEl.setAttribute('style', 'font-size: 12px !important; color: rgba(255, 255, 255, 0.72) !important; margin-bottom: 12px !important;');
+  descEl.textContent = 'Onaylamazsanız mevcut parti sekmesi arka planda kesintisiz devam eder.';
+
+  const btnRow = document.createElement('div');
+  btnRow.setAttribute('style', 'display: flex !important; align-items: center !important; gap: 8px !important;');
+
+  const confirmBtn = document.createElement('button');
+  confirmBtn.id = 'filmsyncSwitchConfirmBtn';
+  confirmBtn.type = 'button';
+  confirmBtn.setAttribute('style', 'flex: 1 !important; padding: 8px 12px !important; border-radius: 10px !important; border: none !important; background: linear-gradient(135deg, #e50914, #ff4757) !important; color: #ffffff !important; font-size: 13px !important; font-weight: 700 !important; cursor: pointer !important; box-shadow: 0 4px 12px rgba(229, 9, 20, 0.35) !important;');
+  confirmBtn.textContent = 'Bu Videoya Geç';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'filmsyncSwitchCancelBtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('style', 'padding: 8px 12px !important; border-radius: 10px !important; border: 1px solid rgba(255, 255, 255, 0.16) !important; background: rgba(255, 255, 255, 0.08) !important; color: rgba(255, 255, 255, 0.90) !important; font-size: 12px !important; font-weight: 600 !important; cursor: pointer !important;');
+  cancelBtn.textContent = 'Mevcut Videoda Kal';
+
+  btnRow.appendChild(confirmBtn);
+  btnRow.appendChild(cancelBtn);
+
+  card.appendChild(headerRow);
+  card.appendChild(titleEl);
+  card.appendChild(descEl);
+  card.appendChild(btnRow);
+
+  const dismissHandler = (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    dismissedSwitchUrls.add(cleanUrl);
+    removeVideoSwitchPrompt();
+  };
+  closeX.addEventListener('click', dismissHandler);
+  cancelBtn.addEventListener('click', dismissHandler);
+
+  confirmBtn.addEventListener('click', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    confirmBtn.disabled = true;
+    dismissedSwitchUrls.delete(cleanUrl);
+    removeVideoSwitchPrompt();
+
+    const finalTitle = rawTitle || getCleanPageTitle() || displayTitle;
+    if (source === 'same-tab' && isActivePartyTab && db && roomId) {
+      pendingSwitchUrl = '';
+      activePartyUrl = cleanUrl;
+      try { chrome.storage.local.set({ activePartyUrl: cleanUrl }); } catch (err) {}
+      db.ref(`rooms/${roomId}/lastState`).update({
+        url: cleanUrl,
+        pageTitle: finalTitle,
+        platformName: resolvedPlatform,
+        currentTime: 0,
+        isPlaying: true,
+        action: 'url_change',
+        senderId: userId,
+        lastUpdated: firebase.database.ServerValue.TIMESTAMP
+      }).catch(() => {});
+      sendSystemMessage(`${username} yeni bölüme/videoya geçti${finalTitle ? ': ' + finalTitle : '.'}`);
+      try {
+        chrome.runtime.sendMessage({
+          type: 'confirm-switch-party-video',
+          tabId: myKnownTabId,
+          url: cleanUrl,
+          pageTitle: finalTitle,
+          platformName: resolvedPlatform,
+          skipFirebaseWrite: true
+        }, () => { if (chrome.runtime.lastError) {} });
+      } catch (err) {}
+    } else {
+      isActivePartyTab = true;
+      activePartyUrl = cleanUrl;
+      pendingSwitchUrl = '';
+      try {
+        chrome.runtime.sendMessage({
+          type: 'confirm-switch-party-video',
+          tabId: myKnownTabId,
+          url: cleanUrl,
+          pageTitle: finalTitle,
+          platformName: resolvedPlatform
+        }, () => { if (chrome.runtime.lastError) {} });
+      } catch (err) {}
+    }
+  });
+
+  (document.body || document.documentElement).appendChild(card);
+}
+
 // Sayfa yüklendiğinde başlat
 init();
 
-function init(forceOpenChat = false) {
+function init(forceOpenChat = false, options = {}) {
   if (isIgnoredNonPlayerFrame()) return;
   clearStaleFirebaseCache();
   if (handleDizipalSearchBypass()) return;
@@ -919,6 +1087,9 @@ function init(forceOpenChat = false) {
                 const state = snapshot.val();
                 if (state && state.url) {
                   const cleanTargetUrl = normalizeMovieUrl(state.url);
+                  if (cleanTargetUrl && isMovieWatchUrl(cleanTargetUrl)) {
+                    chrome.storage.local.set({ activePartyUrl: cleanTargetUrl });
+                  }
                   setTimeout(() => {
                     chrome.runtime.sendMessage({ type: 'redirect-tab', url: cleanTargetUrl });
                   }, 1000);
@@ -936,26 +1107,54 @@ function init(forceOpenChat = false) {
   }
 
   // Normal Başlatma
-  const processStoredSettings = (myTabId) => {
-    chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'activeTabId', 'hostId', 'hostOnly'], (result) => {
+  const processStoredSettings = (tabInfo) => {
+    const myTabId = (tabInfo && typeof tabInfo.tabId === 'number') ? tabInfo.tabId : null;
+    if (myTabId !== null) myKnownTabId = myTabId;
+    const activeTabIsClosed = Boolean(tabInfo && tabInfo.activeTabAlive === false);
+
+    chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'activeTabId', 'activePartyUrl', 'hostId', 'hostOnly'], (result) => {
       if (result.roomId) {
         const isWatch = isMovieWatchUrl(window.location.href) || hasVideoOrPlayerFrame();
-        // Aktif Sekme İzolasyonu: Farklı sekmelerde mükerrer çalışmayı önle, ancak görünür sekmede veya forceOpenChat durumunda aktif sekmeyi üstlen
-        if (result.activeTabId && myTabId !== null && myTabId !== result.activeTabId) {
-          if ((isWatch || forceOpenChat) && document.visibilityState === 'visible') {
+        const effectiveActiveTabId = result.activeTabId || (tabInfo && tabInfo.activeTabId) || null;
+        const pinnedUrl = result.activePartyUrl || (tabInfo && tabInfo.activePartyUrl) || activePartyUrl || '';
+        if (pinnedUrl) activePartyUrl = pinnedUrl;
+
+        // Sıkı Aktif Sekme İzolasyonu: Aktif parti sekmesi açıkken yeni sekme ASLA partiyi devralamaz
+        if (effectiveActiveTabId && myTabId !== null && myTabId !== effectiveActiveTabId) {
+          const allowRecovery = Boolean(options && options.forceTakeover) ||
+                                (activeTabIsClosed && (isWatch || forceOpenChat) && document.visibilityState === 'visible');
+          if (allowRecovery) {
             Logger.log(`[FilmSync Kurtarma] Film sekmesi aktif sekme olarak üstleniliyor: ${myTabId}`);
             chrome.storage.local.set({ activeTabId: myTabId });
           } else {
-            Logger.log(`[FilmSync İzolasyon] Eklenti bu sekmede pasif. Aktif Sekme ID: ${result.activeTabId}, Bu Sekme ID: ${myTabId}`);
-            removeChatUI();
-            cleanupFirebase();
+            Logger.log(`[FilmSync İzolasyon] Eklenti bu sekmede pasif. Aktif Sekme ID: ${effectiveActiveTabId}, Bu Sekme ID: ${myTabId}`);
+            deactivateAsNonPartyTab();
+            if (window === window.top && isMovieWatchUrl(window.location.href)) {
+              const canControl = !result.hostId || result.userId === result.hostId || !result.hostOnly;
+              const candidateUrl = normalizeMovieUrl(window.location.href);
+              if (canControl && candidateUrl && (!activePartyUrl || !areUrlsSameMovie(candidateUrl, activePartyUrl))) {
+                showVideoSwitchConfirmationPrompt(candidateUrl, getCleanPageTitle(), detectPlatformName(candidateUrl), 'other-tab');
+              }
+            }
             return;
           }
         }
-        if (!result.activeTabId && myTabId !== null) {
-          chrome.storage.local.set({ activeTabId: myTabId });
+        if (!effectiveActiveTabId && myTabId !== null) {
+          const canClaimTab = Boolean(
+            forceOpenChat ||
+            (options && options.forceTakeover) ||
+            (isWatch && document.visibilityState === 'visible') ||
+            (!pinnedUrl && !activeTabIsClosed && document.visibilityState === 'visible')
+          );
+          if (canClaimTab) {
+            chrome.storage.local.set({ activeTabId: myTabId });
+          } else {
+            deactivateAsNonPartyTab();
+            return;
+          }
         }
 
+        isActivePartyTab = true;
         roomId = result.roomId;
         username = result.username || 'Anonim';
         password = result.password || '';
@@ -968,6 +1167,15 @@ function init(forceOpenChat = false) {
         } else {
           userId = 'user_' + Math.random().toString(36).substr(2, 9);
           chrome.storage.local.set({ userId });
+        }
+
+        if (!activePartyUrl && window === window.top && isMovieWatchUrl(window.location.href)) {
+          activePartyUrl = normalizeMovieUrl(window.location.href);
+          chrome.storage.local.set({ activePartyUrl });
+        }
+        if (!activePartyUrl || areUrlsSameMovie(window.location.href, activePartyUrl)) {
+          pendingSwitchUrl = '';
+          removeVideoSwitchPrompt();
         }
 
         document.documentElement.setAttribute('data-filmsync-room-active', 'true');
@@ -993,6 +1201,10 @@ function init(forceOpenChat = false) {
         setupFullscreenIdleDetector();
         startIframeFullscreenKeeper();
       } else {
+        isActivePartyTab = false;
+        activePartyUrl = '';
+        pendingSwitchUrl = '';
+        removeVideoSwitchPrompt();
         document.documentElement.setAttribute('data-filmsync-room-active', 'false');
         syncRoomAttributeToDOM();
         removeChatUI();
@@ -1009,7 +1221,7 @@ function init(forceOpenChat = false) {
         processStoredSettings(null);
         return;
       }
-      processStoredSettings(tabResponse ? tabResponse.tabId : null);
+      processStoredSettings(tabResponse || null);
     });
   } catch (err) {
     processStoredSettings(null);
@@ -1020,7 +1232,7 @@ function init(forceOpenChat = false) {
 let isPageExitHandled = false;
 function handlePageExitNotification() {
   if (isPageExitHandled) return;
-  if (roomId && isFirebaseInitialized && window === window.top) {
+  if (roomId && isActivePartyTab && isFirebaseInitialized && window === window.top) {
     isPageExitHandled = true;
     removeVideoListeners();
 
@@ -1083,8 +1295,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       isChatOpen: !!(chatPanel && chatPanel.classList.contains('active'))
     });
     return false;
+  } else if (message.type === 'deactivate-party-tab') {
+    deactivateAsNonPartyTab();
+    removeVideoSwitchPrompt();
+    sendResponse({ status: 'deactivated' });
+    return false;
+  } else if (message.type === 'prompt-video-switch') {
+    if (window === window.top && message.url) {
+      if (message.currentPartyUrl) {
+        activePartyUrl = normalizeMovieUrl(message.currentPartyUrl);
+      }
+      if (message.source === 'same-tab') {
+        pendingSwitchUrl = normalizeMovieUrl(message.url);
+      }
+      showVideoSwitchConfirmationPrompt(
+        message.url,
+        message.pageTitle || getCleanPageTitle(),
+        message.platformName || detectPlatformName(message.url),
+        message.source || 'other-tab'
+      );
+    }
+    sendResponse({ status: 'prompted' });
+    return false;
   } else if (message.type === 'settings-updated') {
+    if (message.activeTabId && myKnownTabId !== null && message.activeTabId !== myKnownTabId && !message.forceTakeover) {
+      deactivateAsNonPartyTab();
+      sendResponse({ status: 'ignored_non_party_tab' });
+      return false;
+    }
+    if (message.activePartyUrl) {
+      activePartyUrl = normalizeMovieUrl(message.activePartyUrl);
+    }
     if (message.roomId) {
+      isActivePartyTab = true;
       applyImmediateRoomPayload(message);
       if (window === window.top && shouldShowChatUIInTop()) {
         initializeFirebase(firebaseConfig);
@@ -1095,9 +1338,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         startUIKeeper();
       }
     }
-    chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'hostId', 'hostOnly'], (res) => {
+    chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'activeTabId', 'activePartyUrl', 'hostId', 'hostOnly'], (res) => {
+      if (res.activeTabId && myKnownTabId !== null && res.activeTabId !== myKnownTabId && !message.forceTakeover) {
+        deactivateAsNonPartyTab();
+        return;
+      }
+      if (res.activePartyUrl) {
+        activePartyUrl = normalizeMovieUrl(res.activePartyUrl);
+      }
       if (res.roomId) {
         const roomSwitched = res.roomId !== roomId;
+        isActivePartyTab = true;
         roomId = res.roomId;
         if (res.username) username = res.username;
         if (res.password !== undefined) password = res.password;
@@ -1106,8 +1357,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (res.hostId) hostId = res.hostId;
         if (res.hostOnly !== undefined) hostOnly = res.hostOnly;
 
-        if (roomSwitched || !isFirebaseInitialized || (window === window.top && !document.getElementById('filmsync-root'))) {
-          init(message.forceOpenChat !== false);
+        if (message.forceTakeover || roomSwitched || !isFirebaseInitialized || (window === window.top && !document.getElementById('filmsync-root'))) {
+          init(message.forceOpenChat !== false, { forceTakeover: !!message.forceTakeover });
         } else if (window === window.top && shouldShowChatUIInTop()) {
           createChatUI();
           if (message.forceOpenChat !== false) {
@@ -1116,6 +1367,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           startUIKeeper();
         }
       } else if (!res.roomId && !message.roomId && roomId) {
+        isActivePartyTab = false;
+        activePartyUrl = '';
+        pendingSwitchUrl = '';
+        removeVideoSwitchPrompt();
         roomId = null;
         document.documentElement.setAttribute('data-filmsync-room-active', 'false');
         syncRoomAttributeToDOM();
@@ -1125,7 +1380,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     sendResponse({ status: 'success' });
   } else if (message.type === 'force-sync') {
+    if (message.activeTabId && myKnownTabId !== null && message.activeTabId !== myKnownTabId && !message.forceTakeover) {
+      sendResponse({ status: 'ignored_non_party_tab' });
+      return false;
+    }
     if (message.roomId) {
+      isActivePartyTab = true;
       applyImmediateRoomPayload(message);
     }
     if (!roomId || !isFirebaseInitialized || (window === window.top && !document.getElementById('filmsync-root'))) {
@@ -1141,6 +1401,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ status: 'success' });
   } else if (message.type === 'open-chat-panel') {
     if (message.roomId) {
+      isActivePartyTab = true;
       applyImmediateRoomPayload(message);
     }
     if (window === window.top) {
@@ -1155,6 +1416,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     sendResponse({ status: 'success' });
   } else if (message.type === 'leave-room') {
+    isActivePartyTab = false;
+    activePartyUrl = '';
+    pendingSwitchUrl = '';
+    removeVideoSwitchPrompt();
     document.documentElement.setAttribute('data-filmsync-room-active', 'false');
     syncRoomAttributeToDOM();
     removeChatUI();
@@ -1181,24 +1446,53 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         isFirebaseInitialized = false;
       }
       
-      const handleStorageUpdate = (myTabId) => {
-        chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'activeTabId', 'hostId', 'hostOnly'], (result) => {
+      const handleStorageUpdate = (tabInfo) => {
+        const myTabId = (tabInfo && typeof tabInfo.tabId === 'number') ? tabInfo.tabId : null;
+        if (myTabId !== null) myKnownTabId = myTabId;
+        const activeTabIsClosed = Boolean(tabInfo && tabInfo.activeTabAlive === false);
+
+        chrome.storage.local.get(['roomId', 'username', 'password', 'userId', 'selectedAvatar', 'activeTabId', 'activePartyUrl', 'hostId', 'hostOnly'], (result) => {
+          if (result.activePartyUrl) {
+            activePartyUrl = normalizeMovieUrl(result.activePartyUrl);
+          } else if (tabInfo && tabInfo.activePartyUrl) {
+            activePartyUrl = normalizeMovieUrl(tabInfo.activePartyUrl);
+          }
+
+          if (!result.roomId) {
+            isActivePartyTab = false;
+            activePartyUrl = '';
+            pendingSwitchUrl = '';
+            removeVideoSwitchPrompt();
+            deactivateAsNonPartyTab();
+            return;
+          }
+
           if (result.activeTabId && myTabId !== null && myTabId !== result.activeTabId) {
             const isWatch = isMovieWatchUrl(window.location.href) || hasVideoOrPlayerFrame();
-            if ((isWatch || dispatchTriggered) && document.visibilityState === 'visible') {
+            if (activeTabIsClosed && isWatch && document.visibilityState === 'visible') {
               Logger.log(`[FilmSync Kurtarma Storage] Film sekmesi aktif sekme olarak üstleniliyor: ${myTabId}`);
               chrome.storage.local.set({ activeTabId: myTabId });
             } else {
               Logger.log(`[FilmSync İzolasyon Storage] Eklenti bu sekmede pasif hale getiriliyor.`);
-              removeChatUI();
-              cleanupFirebase(false);
+              deactivateAsNonPartyTab();
               return;
             }
           }
           if (!result.activeTabId && myTabId !== null) {
-            chrome.storage.local.set({ activeTabId: myTabId });
+            const isWatch = isMovieWatchUrl(window.location.href) || hasVideoOrPlayerFrame();
+            const canClaimOnStorage = Boolean(
+              (isWatch && document.visibilityState === 'visible') ||
+              (!activeTabChanged && !result.activePartyUrl && dispatchTriggered && document.visibilityState === 'visible')
+            );
+            if (canClaimOnStorage) {
+              chrome.storage.local.set({ activeTabId: myTabId });
+            } else {
+              deactivateAsNonPartyTab();
+              return;
+            }
           }
 
+          isActivePartyTab = true;
           roomId = result.roomId;
           username = result.username || 'Anonim';
           password = result.password || '';
@@ -1247,7 +1541,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
             handleStorageUpdate(null);
             return;
           }
-          handleStorageUpdate(tabResponse ? tabResponse.tabId : null);
+          handleStorageUpdate(tabResponse || null);
         });
       } catch (err) {
         handleStorageUpdate(null);
@@ -1463,6 +1757,17 @@ function setupFirebaseListeners() {
     const state = snapshot.val();
     if (!state) return;
     lastKnownState = state;
+    if (isActivePartyTab && state.url && isMovieWatchUrl(state.url)) {
+      const normalizedRoomUrl = normalizeMovieUrl(state.url);
+      if (normalizedRoomUrl && normalizedRoomUrl !== activePartyUrl) {
+        activePartyUrl = normalizedRoomUrl;
+        try { chrome.storage.local.set({ activePartyUrl: normalizedRoomUrl }); } catch (e) {}
+      }
+      if (pendingSwitchUrl && areUrlsSameMovie(window.location.href, activePartyUrl)) {
+        pendingSwitchUrl = '';
+        removeVideoSwitchPrompt();
+      }
+    }
     lastRemoteStateReceivedAt = Date.now();
     updateRoomInfoBar( null, state );
     if (state.senderId === userId) return;
@@ -1656,6 +1961,9 @@ function executeProgrammaticSync(targetSeconds, syncAction, opts = {}) {
 // Uzak Durumu Videoya Uygula
 function applyRemoteState(state) {
   if (!state) return;
+  if (window === window.top && pendingSwitchUrl && areUrlsSameMovie(window.location.href, pendingSwitchUrl)) {
+    return;
+  }
   lastKnownState = state;
   
   // Yönlendirme bildirimi (Sadece video adresi gerçekten farklı bir filme/bölüme aitse ve üst penceredeysek)
@@ -1914,6 +2222,10 @@ function cleanupFirebase(isExplicitLeave = false) {
 // Medya Olayını Gönderme
 function sendMediaEvent(isPlaying, currentTime, action = 'event') {
   if (isSyncing) return;
+  if (window === window.top && !isActivePartyTab) return;
+  if (window === window.top && pendingSwitchUrl && areUrlsSameMovie(window.location.href, pendingSwitchUrl)) {
+    return;
+  }
 
   // Eğer alt iframe içindeysek ve CSP / üçüncü parti çerez kısıtlaması nedeniyle db veya roomId henüz hazır değilse,
   // medya olayını (seek, play, pause) doğrudan üst pencereye (window.top) röle et!
@@ -2001,10 +2313,12 @@ function sendMediaEvent(isPlaying, currentTime, action = 'event') {
 
   // URL güncellemesi: Oda sahibi veya serbest modda (!hostOnly) katılımcı ana pencerede izliyorsa URL ve başlığı günceller
   if ((userId === hostId || !hostOnly) && window === window.top && (isMovieWatchUrl(window.location.href) || hasActiveVideo) && !isEmbedUrl(window.location.href) && !isBrowseExclusion) {
-    updatePayload.url = normalizeMovieUrl(window.location.href);
-    const title = getCleanPageTitle();
-    if (title) updatePayload.pageTitle = title;
-    updatePayload.platformName = detectPlatformName(window.location.href);
+    if (!activePartyUrl || areUrlsSameMovie(window.location.href, activePartyUrl)) {
+      updatePayload.url = normalizeMovieUrl(window.location.href);
+      const title = getCleanPageTitle();
+      if (title) updatePayload.pageTitle = title;
+      updatePayload.platformName = detectPlatformName(window.location.href);
+    }
   } else if ((userId === hostId || !hostOnly) && window !== window.top) {
     // Oynatıcı bir iframe içindeyse (Dizipal, HDFilmCehennemi, FullHDFilmizlesene vb.),
     // ana pencereye sinyal göndererek ana sayfa URL'sinin ve başlığının Firebase'e yazılmasını sağla!
@@ -2076,15 +2390,29 @@ function startVideoTracking() {
         window.postMessage({ source: 'filmsync-content', action: 'ping-player' }, '*');
       }
       // Eğer kullanıcı aktif odadayken yeni bir bölüme/videoya geçtiyse ve yetkiliyse (host veya !hostOnly)
-      if (window === window.top && db && roomId && (userId === hostId || !hostOnly)) {
+      if (window === window.top && db && roomId && isActivePartyTab && (userId === hostId || !hostOnly)) {
         const isBrowseExclusion = lastTrackedLocationHref.includes('netflix.com/browse') || 
                                   lastTrackedLocationHref.includes('netflix.com/title') || 
                                   lastTrackedLocationHref.includes('youtube.com/feed');
         if (!isBrowseExclusion && isMovieWatchUrl(lastTrackedLocationHref) && !isEmbedUrl(lastTrackedLocationHref)) {
           const cleanNewUrl = normalizeMovieUrl(lastTrackedLocationHref);
-          if (!areUrlsSameMovie(oldHref, cleanNewUrl)) {
+          const pinnedRoomUrl = activePartyUrl || (lastKnownState && lastKnownState.url) || '';
+          if (pinnedRoomUrl && isMovieWatchUrl(pinnedRoomUrl) && areUrlsSameMovie(cleanNewUrl, pinnedRoomUrl)) {
+            pendingSwitchUrl = '';
+            removeVideoSwitchPrompt();
+          } else if (pinnedRoomUrl && isMovieWatchUrl(pinnedRoomUrl) && !areUrlsSameMovie(cleanNewUrl, pinnedRoomUrl)) {
+            // Aktif video açıkken farklı videoya geçilirse otomatik taşıma yapma; onay iste!
+            pendingSwitchUrl = cleanNewUrl;
+            setTimeout(() => {
+              if (normalizeMovieUrl(window.location.href) === cleanNewUrl && pendingSwitchUrl === cleanNewUrl) {
+                showVideoSwitchConfirmationPrompt(cleanNewUrl, getCleanPageTitle(), detectPlatformName(cleanNewUrl), 'same-tab');
+              }
+            }, 400);
+          } else if (!areUrlsSameMovie(oldHref, cleanNewUrl)) {
             setTimeout(() => {
               const title = getCleanPageTitle();
+              activePartyUrl = cleanNewUrl;
+              try { chrome.storage.local.set({ activePartyUrl: cleanNewUrl }); } catch (e) {}
               db.ref(`rooms/${roomId}/lastState`).update({
                 url: cleanNewUrl,
                 pageTitle: title,
@@ -4144,6 +4472,7 @@ function handleGlobalEnterKey(e) {
 
   // Iframe içerisinden gelen olayları ana pencereye ilet ve player kısayollarını (F, M, Sarma vb.) KESİNLİKLE durdur
   if (window !== window.top && !document.getElementById('filmsync-root')) {
+    if (!isRoomActiveInTop && !roomId && !isChatOpenInTop) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const isSpace = (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space');
     const isArrow = (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown');
@@ -4168,16 +4497,11 @@ function handleGlobalEnterKey(e) {
     return;
   }
 
-  // Sadece oda varsa veya FilmSync UI mevcutsa klavye kontrolleri devreye girsin
+  // Sadece bu sekme aktif parti sekmesiyse veya FilmSync UI mevcutsa klavye kontrolleri devreye girsin (başka sekmede asla tuş çalma!)
   if (!roomId && !document.getElementById('filmsync-root')) {
-    try {
-      chrome.storage.local.get(['roomId'], (res) => {
-        if (res && res.roomId && !roomId) {
-          roomId = res.roomId;
-          init();
-        }
-      });
-    } catch (err) {}
+    return;
+  }
+  if (!isActivePartyTab && !document.getElementById('filmsync-root')) {
     return;
   }
 
@@ -5491,7 +5815,7 @@ attachGlobalKeyListeners();
 // Sekme veya pencere odağı geri geldiğinde (örn. Popup kapandığında) sohbet arayüzünün açık ve hazır olduğundan emin ol
 if (window === window.top) {
   const ensureChatUIOnWindowFocus = () => {
-    if (!roomId) return;
+    if (!roomId || !isActivePartyTab) return;
     if (shouldShowChatUIInTop()) {
       if (!document.getElementById('filmsync-root')) {
         createChatUI();
@@ -5676,14 +6000,14 @@ window.addEventListener('message', (event) => {
       if (typeof event.data.currentTime === 'number') {
         lastIframeVideoTime = event.data.currentTime;
       }
-      if (roomId && !document.getElementById('filmsync-root')) {
+      if (roomId && isActivePartyTab && !document.getElementById('filmsync-root')) {
         createChatUI();
         startUIKeeper();
       }
       // Eğer ana pencerede oda aktifse ve odaya henüz bu sayfanın URL'si veya başlığı yazılmadıysa hemen güncelle
-      if (db && roomId && (userId === hostId || !hostOnly) && !isEmbedUrl(window.location.href)) {
+      if (db && roomId && isActivePartyTab && !pendingSwitchUrl && (userId === hostId || !hostOnly) && !isEmbedUrl(window.location.href)) {
         const cleanTopUrl = normalizeMovieUrl(window.location.href);
-        if (cleanTopUrl) {
+        if (cleanTopUrl && (!activePartyUrl || areUrlsSameMovie(cleanTopUrl, activePartyUrl))) {
           db.ref(`rooms/${roomId}/lastState`).update({
             url: cleanTopUrl,
             pageTitle: getCleanPageTitle(),
@@ -5693,9 +6017,9 @@ window.addEventListener('message', (event) => {
       }
     }
   } else if (event.data.type === 'filmsync-iframe-sync-top-url') {
-    if (window === window.top && db && roomId && (userId === hostId || !hostOnly) && !isEmbedUrl(window.location.href)) {
+    if (window === window.top && db && roomId && isActivePartyTab && !pendingSwitchUrl && (userId === hostId || !hostOnly) && !isEmbedUrl(window.location.href)) {
       const cleanTopUrl = normalizeMovieUrl(window.location.href);
-      if (cleanTopUrl) {
+      if (cleanTopUrl && (!activePartyUrl || areUrlsSameMovie(cleanTopUrl, activePartyUrl))) {
         db.ref(`rooms/${roomId}/lastState`).update({
           url: cleanTopUrl,
           pageTitle: getCleanPageTitle(),

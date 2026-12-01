@@ -126,6 +126,25 @@ function scheduleUpdateAlarm() {
   } catch (e) {}
 }
 
+// Aktif parti sekmesinin hâlâ tarayıcıda açık olup olmadığını doğrular
+function checkActivePartyTabAlive(activeTabId, callback) {
+  if (!activeTabId || typeof activeTabId !== 'number') {
+    if (callback) callback(false, null);
+    return;
+  }
+  try {
+    chrome.tabs.get(activeTabId, (tab) => {
+      if (chrome.runtime.lastError || !tab) {
+        if (callback) callback(false, null);
+      } else {
+        if (callback) callback(true, tab);
+      }
+    });
+  } catch (e) {
+    if (callback) callback(false, null);
+  }
+}
+
 // Sekmede (özellikle ana çerçeve frameId: 0 içinde) content.js ve sohbet arayüzünün aktif olduğundan emin olan zırhlı yardımcı
 function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = null) {
   if (!tabId) {
@@ -135,6 +154,9 @@ function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = nu
   const syncMsg = {
     type: 'settings-updated',
     forceOpenChat: !!(roomPayload && roomPayload.forceOpenChat),
+    forceTakeover: !!(roomPayload && roomPayload.forceTakeover),
+    activeTabId: roomPayload && roomPayload.activeTabId ? roomPayload.activeTabId : undefined,
+    activePartyUrl: roomPayload && roomPayload.activePartyUrl ? roomPayload.activePartyUrl : undefined,
     roomId: roomPayload && roomPayload.roomId ? roomPayload.roomId : undefined,
     username: roomPayload && roomPayload.username ? roomPayload.username : undefined,
     userId: roomPayload && roomPayload.userId ? roomPayload.userId : undefined,
@@ -201,15 +223,28 @@ function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = nu
   });
 }
 
-// Eklenti kurulduğunda, güncellendiğinde veya yeniden başlatıldığında açık sekmeleri otomatik kurtar
+// Eklenti kurulduğunda, güncellendiğinde veya yeniden başlatıldığında YALNIZCA aktif parti sekmesini kurtar
 function reinjectContentScriptsIntoOpenTabs() {
   try {
-    chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (tabs) => {
-      if (!tabs || !tabs.length) return;
-      tabs.forEach((tab) => {
-        if (!tab || !tab.id || !tab.url) return;
+    chrome.storage.local.get(['roomId', 'activeTabId', 'activePartyUrl', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar'], (res) => {
+      if (!res || !res.roomId || !res.activeTabId) return;
+      checkActivePartyTabAlive(res.activeTabId, (alive, tab) => {
+        if (!alive || !tab || !tab.url) return;
         if (tab.url.startsWith('chrome://') || tab.url.startsWith('https://chrome.google.com/webstore')) return;
-        ensureTabHasContentScriptAndUI(tab.id);
+        if (tab.url.startsWith('http://') || tab.url.startsWith('https://')) {
+          ensureTabHasContentScriptAndUI(res.activeTabId, {
+            forceOpenChat: false,
+            forceSync: false,
+            activeTabId: res.activeTabId,
+            activePartyUrl: res.activePartyUrl,
+            roomId: res.roomId,
+            username: res.username,
+            userId: res.userId,
+            hostId: res.hostId,
+            hostOnly: res.hostOnly,
+            selectedAvatar: res.selectedAvatar
+          });
+        }
       });
     });
   } catch (e) {}
@@ -362,6 +397,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (targetTabId) {
       ensureTabHasContentScriptAndUI(targetTabId, {
         forceOpenChat: message.forceOpenChat !== false,
+        forceSync: message.forceSync !== false,
+        forceTakeover: !!message.forceTakeover,
+        activeTabId: message.activeTabId || targetTabId,
+        activePartyUrl: message.activePartyUrl,
         roomId: message.roomId,
         username: message.username,
         userId: message.userId,
@@ -375,44 +414,168 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     sendResponse({ status: 'no_tab' });
     return false;
-  } else if (message.type === 'get-tab-id') {
-    const tabId = sender.tab ? sender.tab.id : null;
-    const topUrl = (sender.tab && sender.tab.url) ? sender.tab.url : '';
-    const topTitle = (sender.tab && sender.tab.title) ? sender.tab.title : '';
-    sendResponse({ tabId: tabId, topUrl: topUrl, topTitle: topTitle });
-    return false;
-  } else if (message.type === 'page-unload') {
-    const { roomId, username, userId, currentTime, isHost, isWatchPage } = message;
-    if (roomId && username) {
-      // Video oynatılıyorsa (> 1s) veya aktif izleme sayfasında yetkili kullanıcı sayfayı yenilediyse filmi duraklat
-      if ((typeof currentTime === 'number' && currentTime > 1.0) || (isWatchPage && isHost !== false)) {
-        if (isHost !== false) {
-          const patchBody = {
-            action: 'pause',
-            isPlaying: false,
-            lastUpdated: Date.now(),
-            senderId: (userId || 'unloaded_user') + '_reload'
-          };
-          if (typeof currentTime === 'number' && currentTime > 1.0) {
-            patchBody.currentTime = currentTime;
-          }
+  } else if (message.type === 'confirm-switch-party-video') {
+    chrome.storage.local.get(['roomId', 'userId', 'username', 'hostId', 'hostOnly', 'selectedAvatar', 'activeTabId'], (res) => {
+      if (!res || !res.roomId) {
+        sendResponse({ status: 'no_room' });
+        return;
+      }
+      const isHost = !res.hostId || res.userId === res.hostId;
+      const canControlUrl = isHost || !res.hostOnly;
+      if (!canControlUrl) {
+        sendResponse({ status: 'forbidden' });
+        return;
+      }
+      const targetTabId = message.tabId || (sender && sender.tab ? sender.tab.id : null);
+      const previousTabId = res.activeTabId || null;
+      const rawUrl = message.url || (sender && sender.tab ? sender.tab.url : '');
+      const cleanUrl = normalizeMovieUrl(rawUrl);
+      if (!targetTabId || !cleanUrl) {
+        sendResponse({ status: 'invalid' });
+        return;
+      }
 
-          fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/lastState.json`, {
+      const cleanTitle = (message.pageTitle || (sender && sender.tab ? sender.tab.title : '') || '').slice(0, 200);
+      const platformName = (message.platformName || detectPlatformName(cleanUrl)).slice(0, 80);
+      lastSyncedMovieUrl = cleanUrl;
+      if (syncMovieUrlTimer) {
+        clearTimeout(syncMovieUrlTimer);
+        syncMovieUrlTimer = null;
+      }
+
+      chrome.storage.local.set({
+        activeTabId: targetTabId,
+        activePartyUrl: cleanUrl,
+        lastDispatchTs: Date.now()
+      }, () => {
+        if (previousTabId && previousTabId !== targetTabId) {
+          try {
+            chrome.tabs.sendMessage(previousTabId, { type: 'deactivate-party-tab' }, { frameId: 0 }, () => {
+              if (chrome.runtime.lastError) {}
+            });
+            chrome.tabs.sendMessage(previousTabId, { type: 'deactivate-party-tab' }, () => {
+              if (chrome.runtime.lastError) {}
+            });
+          } catch (e) {}
+        }
+
+        if (!message.skipFirebaseWrite) {
+          const patchPayload = {
+            url: cleanUrl,
+            pageTitle: cleanTitle,
+            platformName: platformName,
+            currentTime: 0,
+            isPlaying: true,
+            action: 'url_change',
+            senderId: res.userId || 'system',
+            lastUpdated: Date.now()
+          };
+          fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${res.roomId}/lastState.json`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(patchBody)
-          }).catch(err => console.error('[FilmSync Unload Patch Hatası]', err));
+            body: JSON.stringify(patchPayload)
+          }).catch(err => console.error('[FilmSync Video Switch PATCH Hatası]', err));
 
-          fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
+          fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${res.roomId}/messages.json`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               username: 'Sistem',
-              message: `${username} sayfayı yeniledi, film duraklatıldı.`,
+              message: `${res.username || 'Katılımcı'} yeni bölüme/videoya geçti${cleanTitle ? ': ' + cleanTitle : '.'}`,
               isSystem: true,
               timestamp: Date.now()
             })
-          }).catch(err => console.error('[FilmSync Unload Msg Hatası]', err));
+          }).catch(err => console.error('[FilmSync Video Switch Msg Hatası]', err));
+        }
+
+        ensureTabHasContentScriptAndUI(targetTabId, {
+          forceOpenChat: false,
+          forceSync: false,
+          forceTakeover: true,
+          activeTabId: targetTabId,
+          activePartyUrl: cleanUrl,
+          roomId: res.roomId,
+          username: res.username,
+          userId: res.userId,
+          hostId: res.hostId,
+          hostOnly: res.hostOnly,
+          selectedAvatar: res.selectedAvatar
+        }, () => {
+          sendResponse({ status: 'success', activeTabId: targetTabId, url: cleanUrl });
+        });
+      });
+    });
+    return true;
+  } else if (message.type === 'get-tab-id') {
+    const tabId = sender.tab ? sender.tab.id : null;
+    const topUrl = (sender.tab && sender.tab.url) ? sender.tab.url : '';
+    const topTitle = (sender.tab && sender.tab.title) ? sender.tab.title : '';
+    chrome.storage.local.get(['roomId', 'activeTabId', 'activePartyUrl'], (st) => {
+      const storedActiveTabId = (st && st.activeTabId) || null;
+      const storedPartyUrl = (st && st.activePartyUrl) || '';
+      checkActivePartyTabAlive(storedActiveTabId, (alive, activeTab) => {
+        const derivedPartyUrl = storedPartyUrl || (alive && activeTab && activeTab.url && isMovieWatchUrl(activeTab.url) ? normalizeMovieUrl(activeTab.url) : '');
+        sendResponse({
+          tabId: tabId,
+          topUrl: topUrl,
+          topTitle: topTitle,
+          activeTabId: storedActiveTabId,
+          activeTabAlive: alive,
+          activePartyUrl: derivedPartyUrl
+        });
+      });
+    });
+    return true;
+  } else if (message.type === 'page-unload') {
+    const senderTabId = (sender && sender.tab && typeof sender.tab.id === 'number') ? sender.tab.id : null;
+    chrome.storage.local.get(['activeTabId'], (st) => {
+      if (st && st.activeTabId && senderTabId !== null && senderTabId !== st.activeTabId) {
+        sendResponse({ status: 'ignored_non_party_tab' });
+        return;
+      }
+      const { roomId, username, userId, currentTime, isHost, isWatchPage } = message;
+      if (roomId && username) {
+        // Video oynatılıyorsa (> 1s) veya aktif izleme sayfasında yetkili kullanıcı sayfayı yenilediyse filmi duraklat
+        if ((typeof currentTime === 'number' && currentTime > 1.0) || (isWatchPage && isHost !== false)) {
+          if (isHost !== false) {
+            const patchBody = {
+              action: 'pause',
+              isPlaying: false,
+              lastUpdated: Date.now(),
+              senderId: (userId || 'unloaded_user') + '_reload'
+            };
+            if (typeof currentTime === 'number' && currentTime > 1.0) {
+              patchBody.currentTime = currentTime;
+            }
+
+            fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/lastState.json`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(patchBody)
+            }).catch(err => console.error('[FilmSync Unload Patch Hatası]', err));
+
+            fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: 'Sistem',
+                message: `${username} sayfayı yeniledi, film duraklatıldı.`,
+                isSystem: true,
+                timestamp: Date.now()
+              })
+            }).catch(err => console.error('[FilmSync Unload Msg Hatası]', err));
+          } else {
+            fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: 'Sistem',
+                message: `${username} sayfayı yeniledi.`,
+                isSystem: true,
+                timestamp: Date.now()
+              })
+            }).catch(err => console.error('[FilmSync Unload Msg Hatası]', err));
+          }
         } else {
           fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
             method: 'POST',
@@ -425,23 +588,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             })
           }).catch(err => console.error('[FilmSync Unload Msg Hatası]', err));
         }
-      } else {
-        fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${roomId}/messages.json`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            username: 'Sistem',
-            message: `${username} sayfayı yeniledi.`,
-            isSystem: true,
-            timestamp: Date.now()
-          })
-        }).catch(err => console.error('[FilmSync Unload Msg Hatası]', err));
-      }
 
-      // Otomatik zaman aşımı olan inaktif odaları temizle
-      cleanupExpiredRoomsREST();
-    }
-    sendResponse({ status: 'success' });
+        // Otomatik zaman aşımı olan inaktif odaları temizle
+        cleanupExpiredRoomsREST();
+      }
+      sendResponse({ status: 'success' });
+    });
     return true;
   } else if (message.type === 'create-room') {
     const { roomId, hostId, username, avatar, hostOnly, isPublic, url, pageTitle, platformName } = message;
@@ -472,6 +624,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     };
 
+    const initialWatchUrl = (url && isMovieWatchUrl(url)) ? normalizeMovieUrl(url) : '';
+    if (initialWatchUrl) {
+      lastSyncedMovieUrl = initialWatchUrl;
+      chrome.storage.local.set({ activePartyUrl: initialWatchUrl });
+    } else {
+      lastSyncedMovieUrl = '';
+      chrome.storage.local.remove(['activePartyUrl']);
+    }
+
     fetch(`https://movieparty-af87f-default-rtdb.firebaseio.com/rooms/${cleanRoomId}.json`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -494,6 +655,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!roomData) {
           sendResponse({ status: 'not_found' });
           return;
+        }
+
+        const roomWatchUrl = (roomData.lastState && roomData.lastState.url && isMovieWatchUrl(roomData.lastState.url))
+          ? normalizeMovieUrl(roomData.lastState.url)
+          : '';
+        if (roomWatchUrl) {
+          lastSyncedMovieUrl = roomWatchUrl;
+          chrome.storage.local.set({ activePartyUrl: roomWatchUrl });
         }
 
         // Kullanıcıyı odaya ekle
@@ -759,13 +928,47 @@ function areUrlsSameMovie(url1, url2) {
 let lastSyncedMovieUrl = '';
 let syncMovieUrlTimer = null;
 
-// Sekme Güncellendiğinde Arka Planda Film Adresini Firebase'e Yaz
+function sendPromptVideoSwitchMessage(tabId, payload) {
+  if (!tabId || !payload || !payload.url) return;
+  try {
+    chrome.tabs.sendMessage(tabId, { type: 'prompt-video-switch', ...payload }, { frameId: 0 }, () => {
+      if (chrome.runtime.lastError) {
+        // Sadece yeni video onay kartı için yüklü olmayan izleme sekmelerinde content.js yoksa sessizce yoksay veya yalnız watch sekmesinde hazır olduğunda çalışır
+      }
+    });
+  } catch (e) {}
+}
+
+function maybePromptOtherTabVideoSwitch(tabId, tab, res, activeTab) {
+  if (!tabId || !tab || !tab.url || !isMovieWatchUrl(tab.url)) return;
+  if (!res || !res.roomId) return;
+  const isHost = !res.hostId || res.userId === res.hostId;
+  const canControlUrl = isHost || !res.hostOnly;
+  if (!canControlUrl) return;
+
+  const pinnedUrl = res.activePartyUrl ||
+    ((activeTab && activeTab.url && isMovieWatchUrl(activeTab.url)) ? normalizeMovieUrl(activeTab.url) : '');
+  const cleanCandidate = normalizeMovieUrl(tab.url);
+  if (!cleanCandidate) return;
+  if (pinnedUrl && areUrlsSameMovie(cleanCandidate, pinnedUrl)) return;
+
+  sendPromptVideoSwitchMessage(tabId, {
+    roomId: res.roomId,
+    url: cleanCandidate,
+    pageTitle: tab.title || '',
+    platformName: detectPlatformName(cleanCandidate),
+    currentPartyUrl: pinnedUrl,
+    currentPartyTitle: (activeTab && activeTab.title) || '',
+    source: 'other-tab'
+  });
+}
+
+// Sekme Güncellendiğinde Arka Planda Film Adresini Firebase'e Yaz (Yeni videoda kullanıcı onayı ister)
 function syncCurrentTabMovieUrl(tabId, url, tabTitle = '') {
   if (!isMovieWatchUrl(url)) return;
   const cleanUrl = normalizeMovieUrl(url);
-  if (areUrlsSameMovie(cleanUrl, lastSyncedMovieUrl)) return;
 
-  chrome.storage.local.get(['roomId', 'userId', 'username', 'activeTabId', 'hostId', 'hostOnly'], (res) => {
+  chrome.storage.local.get(['roomId', 'userId', 'username', 'activeTabId', 'activePartyUrl', 'hostId', 'hostOnly'], (res) => {
     // Sadece aktif bir oda varsa ve bu sekme belirlenmiş aktif sekme ise yaz
     if (!res.roomId) return;
     if (res.activeTabId && res.activeTabId !== tabId) return;
@@ -778,10 +981,27 @@ function syncCurrentTabMovieUrl(tabId, url, tabTitle = '') {
       return;
     }
 
+    const pinnedUrl = (res.activePartyUrl && isMovieWatchUrl(res.activePartyUrl)) ? res.activePartyUrl : '';
+    if (pinnedUrl && !areUrlsSameMovie(cleanUrl, pinnedUrl)) {
+      // Kullanıcı mevcut aktif videoyu kapatmadan aynı sekmede farklı videoya geçtiyse doğrudan geçme, onay iste!
+      sendPromptVideoSwitchMessage(tabId, {
+        roomId: res.roomId,
+        url: cleanUrl,
+        pageTitle: tabTitle || '',
+        platformName: detectPlatformName(cleanUrl),
+        currentPartyUrl: pinnedUrl,
+        source: 'same-tab'
+      });
+      return;
+    }
+
+    if (areUrlsSameMovie(cleanUrl, lastSyncedMovieUrl)) return;
+
     if (syncMovieUrlTimer) clearTimeout(syncMovieUrlTimer);
     syncMovieUrlTimer = setTimeout(() => {
       const previousUrl = lastSyncedMovieUrl;
       lastSyncedMovieUrl = cleanUrl;
+      chrome.storage.local.set({ activePartyUrl: cleanUrl });
       console.log(`[FilmSync Background] Canlı film adresi Firebase'e yazılıyor: ${cleanUrl}`);
       const payload = {
         url: cleanUrl,
@@ -804,7 +1024,7 @@ function syncCurrentTabMovieUrl(tabId, url, tabTitle = '') {
   });
 }
 
-// Tab Olay Dinleyicileri (SPA içi URL değişiminde, Dizipal güncel domain takibinde ve sayfa tamamlanmasında tetikle)
+// Tab Olay Dinleyicileri (SPA içi URL değişiminde, Dizipal güncel domain takibinde ve sıkı sekme izolasyonunda tetikle)
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if ((changeInfo.status === 'complete' || changeInfo.url) && tab && tab.url) {
     try {
@@ -826,23 +1046,61 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       }
     } catch (e) {}
 
-    if (changeInfo.status === 'complete' && (tab.url.startsWith('http://') || tab.url.startsWith('https://'))) {
-      chrome.storage.local.get(['roomId', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar'], (res) => {
-        if (res && res.roomId) {
-          ensureTabHasContentScriptAndUI(tabId, {
-            forceOpenChat: false,
-            roomId: res.roomId,
-            username: res.username,
-            userId: res.userId,
-            hostId: res.hostId,
-            hostOnly: res.hostOnly,
-            selectedAvatar: res.selectedAvatar
-          });
+    if (!(tab.url.startsWith('http://') || tab.url.startsWith('https://'))) return;
+
+    chrome.storage.local.get(['roomId', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar', 'activeTabId', 'activePartyUrl'], (res) => {
+      if (!res || !res.roomId) return;
+      checkActivePartyTabAlive(res.activeTabId, (activeTabAlive, activeTab) => {
+        if (res.activeTabId && activeTabAlive && tabId !== res.activeTabId) {
+          // Aktif parti sekmesi arka planda açıkken başka sekmelere ASLA enjeksiyon/senkron yapma; yalnızca video sekmesiyse onay iste!
+          if (isMovieWatchUrl(tab.url)) {
+            maybePromptOtherTabVideoSwitch(tabId, tab, res, activeTab);
+          }
+          return;
+        }
+
+        if (res.activeTabId && activeTabAlive && tabId === res.activeTabId) {
+          if (changeInfo.status === 'complete') {
+            ensureTabHasContentScriptAndUI(tabId, {
+              forceOpenChat: false,
+              forceSync: false,
+              activeTabId: tabId,
+              activePartyUrl: res.activePartyUrl,
+              roomId: res.roomId,
+              username: res.username,
+              userId: res.userId,
+              hostId: res.hostId,
+              hostOnly: res.hostOnly,
+              selectedAvatar: res.selectedAvatar
+            });
+          }
+          syncCurrentTabMovieUrl(tabId, tab.url, tab.title || '');
+          return;
+        }
+
+        // Eski aktif sekme kapatıldıysa veya henüz sekme atanmadıysa, YALNIZCA izleme sekmelerini devral
+        if (!res.activeTabId || !activeTabAlive) {
+          if (isMovieWatchUrl(tab.url)) {
+            chrome.storage.local.set({ activeTabId: tabId });
+            if (changeInfo.status === 'complete') {
+              ensureTabHasContentScriptAndUI(tabId, {
+                forceOpenChat: false,
+                forceSync: false,
+                activeTabId: tabId,
+                activePartyUrl: res.activePartyUrl,
+                roomId: res.roomId,
+                username: res.username,
+                userId: res.userId,
+                hostId: res.hostId,
+                hostOnly: res.hostOnly,
+                selectedAvatar: res.selectedAvatar
+              });
+            }
+            syncCurrentTabMovieUrl(tabId, tab.url, tab.title || '');
+          }
         }
       });
-    }
-
-    syncCurrentTabMovieUrl(tabId, tab.url, tab.title || '');
+    });
   }
 });
 
@@ -854,14 +1112,34 @@ if (chrome.tabs && chrome.tabs.onActivated) {
       checkDiskHotReload();
     }
     if (!activeInfo || !activeInfo.tabId) return;
-    chrome.storage.local.get(['roomId', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar'], (res) => {
+    chrome.storage.local.get(['roomId', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar', 'activeTabId', 'activePartyUrl'], (res) => {
       if (res && res.roomId) {
-        chrome.tabs.get(activeInfo.tabId, (tab) => {
-          if (chrome.runtime.lastError || !tab || !tab.url) return;
-          if (tab.url.startsWith('http://') || tab.url.startsWith('https://')) {
+        checkActivePartyTabAlive(res.activeTabId, (activeTabAlive, activeTab) => {
+          chrome.tabs.get(activeInfo.tabId, (tab) => {
+            if (chrome.runtime.lastError || !tab || !tab.url) return;
+            if (!(tab.url.startsWith('http://') || tab.url.startsWith('https://'))) return;
+
+            if (res.activeTabId && activeTabAlive && activeInfo.tabId !== res.activeTabId) {
+              // Aktif parti sekmesi başka bir sekmede açıkken yeni geçilen sekmeye ASLA müdahale etme!
+              if (isMovieWatchUrl(tab.url)) {
+                maybePromptOtherTabVideoSwitch(activeInfo.tabId, tab, res, activeTab);
+              }
+              return;
+            }
+
+            if ((!res.activeTabId || !activeTabAlive) && !isMovieWatchUrl(tab.url)) {
+              return;
+            }
+
+            if (!res.activeTabId || !activeTabAlive) {
+              chrome.storage.local.set({ activeTabId: activeInfo.tabId });
+            }
+
             ensureTabHasContentScriptAndUI(activeInfo.tabId, {
               forceOpenChat: false,
               forceSync: false,
+              activeTabId: activeInfo.tabId,
+              activePartyUrl: res.activePartyUrl,
               roomId: res.roomId,
               username: res.username,
               userId: res.userId,
@@ -869,8 +1147,19 @@ if (chrome.tabs && chrome.tabs.onActivated) {
               hostOnly: res.hostOnly,
               selectedAvatar: res.selectedAvatar
             });
-          }
+          });
         });
+      }
+    });
+  });
+}
+
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((removedTabId) => {
+    chrome.storage.local.get(['roomId', 'activeTabId'], (res) => {
+      if (res && res.roomId && res.activeTabId && res.activeTabId === removedTabId) {
+        lastSyncedMovieUrl = '';
+        chrome.storage.local.remove(['activeTabId']);
       }
     });
   });

@@ -5,7 +5,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 
 const PORTAL_BASE_URL = 'https://bekircansnk.github.io/filmsync-watch-party/';
-const RELEASE_NOTES = 'YouTube, Netflix ve Prime Video oynatıcı kontrolleri, Spacebar tek-tetik zırhı ve çoklu kullanıcı eşzamanlı kontrol onarımı.';
+const RELEASE_NOTES = 'YouTube, Netflix ve Prime Video oynatıcı kontrolleri, Spacebar tek-tetik zırhı, çoklu kullanıcı eşzamanlı kontrol onarımı, sıkı parti sekmesi izolasyonu ve onaylı video geçişi.';
 
 // CRC32 Table
 const crcTable = new Uint32Array(256);

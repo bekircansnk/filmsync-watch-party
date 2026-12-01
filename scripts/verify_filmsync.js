@@ -3529,7 +3529,9 @@ async function runTest77() {
   await runTest78();
   await runTest79();
   await runTest80();
-  console.log('\n🎉 TÜM TESTLER (80/80) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+  await runTest81();
+  await runTest82();
+  console.log('\n🎉 TÜM TESTLER (82/82) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
 }
 
 // TEST 78: Canlı VM 2-İstemcili Co-Controller, Heartbeat Yarışı, Buffering Pause & Metadata PATCH Koruması (v1.5.2)
@@ -4156,5 +4158,585 @@ async function runTest80() {
   assert.strictEqual(docsVer.sha256, zipSha, 'v1.5.2 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
 
   console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.5.2 Bütünlük Doğrulaması Başarılı.');
+}
+
+function createMultiTabExtensionHarness() {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const bgJsCode = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+  const contentJsCode = fs.readFileSync(path.join(__dirname, '../extension/content.js'), 'utf8');
+
+  const storageState = {
+    dizipalCurrentUrl: 'https://dizipal1590.com/',
+    roomId: 'GRQS',
+    username: 'Bekir',
+    userId: 'usr_bekir',
+    hostId: 'usr_bekir',
+    hostOnly: false,
+    activeTabId: 100,
+    activePartyUrl: 'https://www.youtube.com/watch?v=PARTY_A'
+  };
+
+  const tabsMap = new Map();
+  const tabVms = new Map();
+  const fetchLogs = [];
+  const injectCalls = [];
+  const tabMessagesLog = [];
+  let bgMessageListener = null;
+  let onUpdatedListener = null;
+  let onActivatedListener = null;
+  let onRemovedListener = null;
+
+  const firebaseRooms = {
+    GRQS: {
+      hostId: 'usr_bekir',
+      hostOnly: false,
+      lastState: {
+        url: 'https://www.youtube.com/watch?v=PARTY_A',
+        pageTitle: 'Parti Videosu A',
+        platformName: 'YouTube',
+        isPlaying: true,
+        currentTime: 120,
+        senderId: 'usr_bekir',
+        lastUpdated: Date.now()
+      },
+      users: {
+        usr_bekir: { username: 'Bekir', avatar: '🍿', lastActive: Date.now() }
+      },
+      messages: {}
+    }
+  };
+  const dbWatchers = [];
+
+  function notifyDbWatchers(roomId, field) {
+    dbWatchers.forEach((w) => {
+      if (w.roomId === roomId && w.field === field) {
+        w.cb({ val: () => JSON.parse(JSON.stringify(firebaseRooms[roomId][field])) });
+      }
+    });
+  }
+
+  function makeFakeDom(tabUrl, tabTitle) {
+    const elementsById = {};
+    const windowListeners = {};
+    const documentListeners = {};
+
+    function createEl(tag, id = '') {
+      const classes = new Set();
+      const attrs = {};
+      const children = [];
+      const listeners = {};
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        id: id || '',
+        value: '',
+        textContent: '',
+        title: '',
+        disabled: false,
+        paused: false,
+        seeking: false,
+        readyState: 4,
+        duration: 1800,
+        currentTime: 120,
+        src: 'blob:video',
+        isConnected: true,
+        parentNode: null,
+        children,
+        style: { setProperty(k, v) { this[k] = v; } },
+        classList: {
+          add: (...c) => c.forEach(x => classes.add(x)),
+          remove: (...c) => c.forEach(x => classes.delete(x)),
+          contains: (c) => classes.has(c),
+          toggle: (c) => { if (classes.has(c)) { classes.delete(c); return false; } classes.add(c); return true; }
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        appendChild: (child) => {
+          if (child) {
+            child.parentNode = el;
+            children.push(child);
+            if (child.id) elementsById[child.id] = child;
+          }
+          return child;
+        },
+        removeChild: (child) => {
+          const i = children.indexOf(child);
+          if (i >= 0) children.splice(i, 1);
+        },
+        remove: () => {
+          if (el.id && elementsById[el.id] === el) delete elementsById[el.id];
+          if (el.parentNode && Array.isArray(el.parentNode.children)) {
+            const i = el.parentNode.children.indexOf(el);
+            if (i >= 0) el.parentNode.children.splice(i, 1);
+          }
+        },
+        addEventListener: (t, fn) => {
+          if (!listeners[t]) listeners[t] = [];
+          listeners[t].push(fn);
+        },
+        removeEventListener: () => {},
+        dispatchEvent: (evt) => {
+          (listeners[evt.type] || []).forEach(fn => fn(evt));
+          return true;
+        },
+        click: () => {
+          (listeners.click || []).forEach(fn => fn({ stopPropagation: () => {}, preventDefault: () => {} }));
+        },
+        focus: () => {},
+        blur: () => {},
+        closest: () => null,
+        getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+        play: async () => { el.paused = false; },
+        pause: () => { el.paused = true; },
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      Object.defineProperty(el, 'innerHTML', {
+        get: () => '',
+        set: (html) => {
+          if (html && html.includes('filmsync-chat-panel')) {
+            ['filmsync-mini-toolbar', 'filmsync-chat-panel', 'filmsyncCloseBtn', 'filmsyncSendBtn', 'filmsyncMsgInput', 'filmsync-messages', 'filmsync-reaction-layer', 'filmsyncRoomMeta'].forEach((cid) => {
+              const c = createEl('div', cid);
+              elementsById[cid] = c;
+              children.push(c);
+            });
+          }
+        }
+      });
+      if (id) elementsById[id] = el;
+      return el;
+    }
+
+    const body = createEl('body');
+    const head = createEl('head');
+    const docEl = createEl('html');
+    const winLoc = {
+      href: tabUrl,
+      host: new URL(tabUrl).host,
+      hostname: new URL(tabUrl).hostname,
+      pathname: new URL(tabUrl).pathname,
+      search: new URL(tabUrl).search,
+      protocol: new URL(tabUrl).protocol
+    };
+
+    const doc = {
+      title: tabTitle,
+      hidden: false,
+      visibilityState: 'visible',
+      body,
+      head,
+      documentElement: docEl,
+      activeElement: body,
+      fullscreenElement: null,
+      createElement: (tag) => createEl(tag),
+      getElementById: (id) => elementsById[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: (t, fn) => {
+        if (!documentListeners[t]) documentListeners[t] = [];
+        documentListeners[t].push(fn);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: (evt) => {
+        (documentListeners[evt.type] || []).forEach(fn => fn(evt));
+      }
+    };
+
+    const win = {
+      location: winLoc,
+      innerWidth: 1440,
+      innerHeight: 900,
+      frames: [],
+      postMessage: () => {},
+      addEventListener: (t, fn) => {
+        if (!windowListeners[t]) windowListeners[t] = [];
+        windowListeners[t].push(fn);
+      },
+      removeEventListener: () => {},
+      dispatchEvent: (evt) => {
+        (windowListeners[evt.type] || []).forEach(fn => fn(evt));
+      },
+      focus: () => {}
+    };
+    win.top = win;
+    return { doc, win, elementsById, windowListeners, documentListeners };
+  }
+
+  function storageGet(keys, cb) {
+    if (!keys) { if (cb) cb({ ...storageState }); return; }
+    if (Array.isArray(keys)) {
+      const out = {};
+      keys.forEach((k) => { if (Object.prototype.hasOwnProperty.call(storageState, k)) out[k] = storageState[k]; });
+      if (cb) cb(out);
+      return;
+    }
+    if (cb) cb({ ...storageState });
+  }
+
+  function storageSet(obj, cb) {
+    const changes = {};
+    Object.entries(obj || {}).forEach(([k, v]) => {
+      const oldVal = storageState[k];
+      if (oldVal !== v) changes[k] = { oldValue: oldVal, newValue: v };
+      storageState[k] = v;
+    });
+    if (cb) cb();
+    if (Object.keys(changes).length > 0) {
+      tabVms.forEach((tVm) => {
+        if (tVm.storageChangeListener) tVm.storageChangeListener(changes, 'local');
+      });
+    }
+  }
+
+  function storageRemove(keys, cb) {
+    const changes = {};
+    (Array.isArray(keys) ? keys : [keys]).forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(storageState, k)) {
+        changes[k] = { oldValue: storageState[k], newValue: undefined };
+        delete storageState[k];
+      }
+    });
+    if (cb) cb();
+    if (Object.keys(changes).length > 0) {
+      tabVms.forEach((tVm) => {
+        if (tVm.storageChangeListener) tVm.storageChangeListener(changes, 'local');
+      });
+    }
+  }
+
+  const bgChrome = {
+    runtime: {
+      lastError: null,
+      getManifest: () => ({ version: '1.5.2' }),
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: (fn) => { bgMessageListener = fn; } },
+      reload: () => {}
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    action: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+    storage: { local: { get: storageGet, set: storageSet, remove: storageRemove } },
+    scripting: {
+      executeScript: (opts, cb) => {
+        injectCalls.push(opts.target.tabId);
+        if (cb) cb();
+      }
+    },
+    tabs: {
+      get: (tabId, cb) => {
+        const t = tabsMap.get(tabId);
+        if (!t) {
+          bgChrome.runtime.lastError = { message: 'No tab with id ' + tabId };
+          cb(null);
+          bgChrome.runtime.lastError = null;
+          return;
+        }
+        bgChrome.runtime.lastError = null;
+        cb({ ...t });
+      },
+      query: (q, cb) => cb(Array.from(tabsMap.values())),
+      update: (tabId, props, cb) => {
+        const t = tabsMap.get(tabId);
+        if (t) Object.assign(t, props);
+        if (cb) cb(t ? { ...t } : null);
+      },
+      sendMessage: (tabId, msg, optsOrCb, maybeCb) => {
+        const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+        tabMessagesLog.push({ tabId, type: msg && msg.type, msg });
+        const tVm = tabVms.get(tabId);
+        if (!tVm || !tVm.runtimeMessageListener) {
+          bgChrome.runtime.lastError = { message: 'Receiving end does not exist' };
+          if (cb) cb();
+          bgChrome.runtime.lastError = null;
+          return;
+        }
+        bgChrome.runtime.lastError = null;
+        tVm.runtimeMessageListener(msg, { tab: tabsMap.get(tabId) }, (resp) => { if (cb) cb(resp); });
+      },
+      onUpdated: { addListener: (fn) => { onUpdatedListener = fn; } },
+      onActivated: { addListener: (fn) => { onActivatedListener = fn; } },
+      onRemoved: { addListener: (fn) => { onRemovedListener = fn; } }
+    }
+  };
+
+  const bgSandbox = {
+    chrome: bgChrome,
+    URL,
+    AbortController,
+    Date,
+    Math,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    fetch: (url, opts = {}) => {
+      fetchLogs.push({ url, method: opts.method || 'GET', body: opts.body || null });
+      const roomMatch = String(url).match(/\/rooms\/([^/]+)\/(lastState|messages)\.json/);
+      if (roomMatch && opts.body) {
+        const [, rId, field] = roomMatch;
+        const parsed = JSON.parse(opts.body);
+        if (field === 'lastState' && firebaseRooms[rId]) {
+          Object.assign(firebaseRooms[rId].lastState, parsed);
+          notifyDbWatchers(rId, 'lastState');
+        } else if (field === 'messages' && firebaseRooms[rId]) {
+          firebaseRooms[rId].messages['m_' + Date.now() + '_' + Math.random()] = parsed;
+        }
+      }
+      return Promise.resolve({ ok: true, status: 200, url, json: async () => ({}), text: async () => '' });
+    }
+  };
+
+  vm.runInNewContext(bgJsCode, bgSandbox);
+
+  function mountTab(tabId, url, title) {
+    const tabObj = { id: tabId, url, title, active: tabId === 100 };
+    tabsMap.set(tabId, tabObj);
+    const { doc, win, elementsById, windowListeners, documentListeners } = makeFakeDom(url, title);
+    const timers = [];
+    const tabVmState = { runtimeMessageListener: null, storageChangeListener: null, doc, win, elementsById, windowListeners, documentListeners, timers };
+
+    const tabChrome = {
+      runtime: {
+        lastError: null,
+        getURL: (p) => 'chrome-extension://test/' + p,
+        sendMessage: (msg, cb) => {
+          if (!bgMessageListener) { if (cb) cb(); return; }
+          bgMessageListener(msg, { tab: tabsMap.get(tabId) }, (resp) => { if (cb) cb(resp); });
+        },
+        onMessage: { addListener: (fn) => { tabVmState.runtimeMessageListener = fn; } }
+      },
+      storage: {
+        local: { get: storageGet, set: storageSet, remove: storageRemove },
+        onChanged: { addListener: (fn) => { tabVmState.storageChangeListener = fn; } }
+      }
+    };
+
+    const firebaseMock = {
+      apps: [{}],
+      initializeApp: () => {},
+      database: Object.assign(() => ({
+        ref: (p) => ({
+          on: (ev, cb) => {
+            const m = String(p).match(/^rooms\/([^/]+)\/(lastState|users|messages|reactions)$/);
+            if (m && ev === 'value') {
+              dbWatchers.push({ roomId: m[1], field: m[2], cb });
+              if (firebaseRooms[m[1]] && firebaseRooms[m[1]][m[2]]) {
+                cb({ val: () => JSON.parse(JSON.stringify(firebaseRooms[m[1]][m[2]])) });
+              }
+            }
+          },
+          off: () => {},
+          once: () => {
+            const m = String(p).match(/^rooms\/([^/]+)$/);
+            if (m) return Promise.resolve({ val: () => JSON.parse(JSON.stringify(firebaseRooms[m[1]] || null)) });
+            const f = String(p).match(/^rooms\/([^/]+)\/lastState$/);
+            if (f) return Promise.resolve({ val: () => JSON.parse(JSON.stringify((firebaseRooms[f[1]] && firebaseRooms[f[1]].lastState) || null)) });
+            return Promise.resolve({ val: () => null });
+          },
+          update: (payload) => {
+            const m = String(p).match(/^rooms\/([^/]+)\/lastState$/);
+            if (m && firebaseRooms[m[1]]) {
+              Object.assign(firebaseRooms[m[1]].lastState, payload);
+              notifyDbWatchers(m[1], 'lastState');
+            }
+            return Promise.resolve();
+          },
+          set: () => Promise.resolve(),
+          push: (payload) => {
+            const m = String(p).match(/^rooms\/([^/]+)\/messages$/);
+            if (m && firebaseRooms[m[1]] && payload) {
+              firebaseRooms[m[1]].messages['m_' + Date.now() + '_' + Math.random()] = payload;
+            }
+            return Promise.resolve();
+          },
+          remove: () => Promise.resolve(),
+          onDisconnect: () => ({ remove: () => Promise.resolve(), update: () => Promise.resolve() }),
+          limitToLast: () => ({ once: () => Promise.resolve({ val: () => null }), on: () => {} })
+        })
+      }), { ServerValue: { TIMESTAMP: Date.now() }, forceWebSockets: () => {} })
+    };
+
+    const tabSandbox = {
+      window: win,
+      document: doc,
+      navigator: { keyboard: { lock: () => Promise.resolve(), unlock: () => {} } },
+      location: win.location,
+      localStorage: { length: 0, key: () => null, removeItem: () => {} },
+      sessionStorage: { removeItem: () => {}, getItem: () => null, setItem: () => {} },
+      performance: { getEntriesByType: () => [] },
+      CustomEvent: function(type, opts) { this.type = type; this.detail = opts ? opts.detail : null; },
+      Event: function(type) { this.type = type; },
+      MutationObserver: function() { this.observe = () => {}; this.disconnect = () => {}; },
+      URL,
+      URLSearchParams,
+      Date,
+      Math,
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      setTimeout: (fn) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+      setInterval: (fn) => { timers.push(fn); return timers.length; },
+      clearInterval: () => {},
+      requestAnimationFrame: (fn) => fn(),
+      firebase: firebaseMock,
+      chrome: tabChrome
+    };
+
+    tabVms.set(tabId, tabVmState);
+    vm.runInNewContext(contentJsCode, tabSandbox);
+    return tabVmState;
+  }
+
+  return {
+    storageState,
+    tabsMap,
+    tabVms,
+    firebaseRooms,
+    fetchLogs,
+    injectCalls,
+    tabMessagesLog,
+    mountTab,
+    triggerUpdated: (tabId, status, url, title) => {
+      const t = tabsMap.get(tabId);
+      if (t) {
+        if (url) t.url = url;
+        if (title) t.title = title;
+      }
+      if (onUpdatedListener) onUpdatedListener(tabId, { status, url }, tabsMap.get(tabId));
+    },
+    triggerActivated: (tabId) => {
+      if (onActivatedListener) onActivatedListener({ tabId });
+    },
+    triggerRemoved: (tabId) => {
+      tabsMap.delete(tabId);
+      if (onRemovedListener) onRemovedListener(tabId);
+    }
+  };
+}
+
+// TEST 81: Canlı Çok-Sekmeli VM — Arka Plan Parti İzolasyonu, Sıfır Klavye Çalma & Page-Unload Koruması
+async function runTest81() {
+  const assert = require('assert');
+  const h = createMultiTabExtensionHarness();
+
+  // 1. Tab 100 aktif YouTube parti sekmesi olarak başlatılır
+  const tab100 = h.mountTab(100, 'https://www.youtube.com/watch?v=PARTY_A', 'Parti Videosu A - YouTube');
+  assert.strictEqual(h.storageState.activeTabId, 100, 'Parti sekmesi 100 olarak sabitlenmeli');
+  assert.strictEqual(tab100.doc.documentElement.getAttribute('data-filmsync-room-active'), 'true', 'Parti sekmesinde room-active true olmalı');
+  assert(!!tab100.elementsById['filmsync-root'], 'Parti sekmesinde sohbet UI oluşturulmalı');
+
+  // 2. Kullanıcı videosuz normal bir web sekmesi açar ve oraya geçer (Google / Haber)
+  const tab200 = h.mountTab(200, 'https://www.google.com/', 'Google');
+  h.triggerUpdated(200, 'complete', 'https://www.google.com/', 'Google');
+  h.triggerActivated(200);
+
+  // Doğrulamalar: Tab 200 ASLA aktif sekmeyi çalmamalı, enjeksiyon/senkron/UI almamalı
+  assert.strictEqual(h.storageState.activeTabId, 100, 'Normal sekme açıldığında activeTabId 100 olarak kalmalı');
+  assert.strictEqual(tab200.doc.documentElement.getAttribute('data-filmsync-room-active'), 'false', 'Normal sekmede room-active false kalmalı');
+  assert.strictEqual(tab200.elementsById['filmsync-root'], undefined, 'Normal sekmede #filmsync-root olmamalı');
+  assert.strictEqual(tab200.elementsById['filmsync-switch-prompt'], undefined, 'Videosuz normal sekmede video geçiş kartı çıkmamalı');
+  assert.strictEqual(h.injectCalls.includes(200), false, 'Background videosuz sekmeye executeScript enjekte etmemeli');
+  assert.strictEqual(
+    h.tabMessagesLog.some(m => m.tabId === 200 && (m.type === 'settings-updated' || m.type === 'force-sync')),
+    false,
+    'Normal sekmeye settings-updated veya force-sync gönderilmemeli'
+  );
+
+  // 3. Kullanıcı Tab 200'de harf, Space ve Enter tuşlarına basıyor -> Klavye ASLA çalınmamalı!
+  let preventedCount = 0;
+  ['f', 'm', 'a', ' ', 'Enter'].forEach((k) => {
+    const evt = {
+      type: 'keydown',
+      key: k,
+      code: k === ' ' ? 'Space' : k,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      preventDefault: () => { preventedCount++; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => {}
+    };
+    (tab200.windowListeners.keydown || []).forEach(fn => fn(evt));
+  });
+  assert.strictEqual(preventedCount, 0, 'Normal sekmede FilmSync hiçbir klavye tuşunu (F/M/Space/Enter) çalmamalı');
+
+  // 4. Tab 200 kapatılırken veya gezinirken page-unload gönderse bile arka plandaki YouTube partisi ASLA durdurulmamalı
+  const beforePauseCalls = h.fetchLogs.filter(f => f.body && f.body.includes('"pause"')).length;
+  h.tabVms.get(200); // simulate unload from tab 200 via background listener
+  tab200.win.dispatchEvent({ type: 'pagehide' });
+  const afterPauseCalls = h.fetchLogs.filter(f => f.body && f.body.includes('"pause"')).length;
+  assert.strictEqual(afterPauseCalls, beforePauseCalls, 'Normal sekme unload olayı parti videosunu durdurmamalı');
+  assert.strictEqual(h.firebaseRooms.GRQS.lastState.isPlaying, true, 'Parti videosu arka planda oynamaya devam etmeli');
+
+  // 5. Gerçek parti sekmesi (Tab 100) kapatıldığında activeTabId temizlenmeli
+  h.triggerRemoved(100);
+  assert.strictEqual(h.storageState.activeTabId, undefined, 'Asıl parti sekmesi kapatıldığında activeTabId temizlenmeli');
+
+  console.log('✅ Test 81: Canlı Çok-Sekmeli VM — Arka Plan Parti İzolasyonu, Sıfır Klavye Çalma & Page-Unload Koruması Başarılı.');
+}
+
+// TEST 82: Canlı Çok-Videolu VM — Yeni Sekmede 100 Video Açsa Bile Onaysız Geçmeme + Aynı Sekme SPA Onay Zırhı
+async function runTest82() {
+  const assert = require('assert');
+
+  // Senaryo A: Yeni sekmede farklı YouTube videoları açılması -> onaysız ASLA geçmemeli!
+  const h = createMultiTabExtensionHarness();
+  const tab100 = h.mountTab(100, 'https://www.youtube.com/watch?v=PARTY_A', 'Parti Videosu A - YouTube');
+  assert(!!tab100.elementsById['filmsync-root'], 'Tab 100 aktif parti UI taşımalı');
+
+  // Yeni sekme 300: Farklı bir YouTube videosu OTHER_B açılıyor
+  const tab300 = h.mountTab(300, 'https://www.youtube.com/watch?v=OTHER_B', 'Başka Video B - YouTube');
+  h.triggerUpdated(300, 'complete', 'https://www.youtube.com/watch?v=OTHER_B', 'Başka Video B - YouTube');
+  h.triggerActivated(300);
+
+  assert.strictEqual(h.storageState.activeTabId, 100, 'Yeni sekmede başka video açılınca activeTabId 100 olarak korunmalı');
+  assert.strictEqual(h.firebaseRooms.GRQS.lastState.url, 'https://www.youtube.com/watch?v=PARTY_A', 'Oda URL’si PARTY_A olarak kalmalı, OTHER_B’ye geçmemeli');
+  assert.strictEqual(tab300.doc.documentElement.getAttribute('data-filmsync-room-active'), 'false', 'Yeni video sekmesi onaysız odayı devralmamalı');
+  assert.strictEqual(tab300.elementsById['filmsync-root'], undefined, 'Onaysız video sekmesinde sohbet UI açılmamalı');
+  assert(!!tab300.elementsById['filmsync-switch-prompt'], 'Yeni video sekmesinde "videosuna geçilsin mi?" onay kartı gösterilmeli');
+  assert(tab300.elementsById['filmsync-switch-prompt'].children[1].textContent.includes('videosuna geçilsin mi?'), 'Onay metni net olmalı');
+
+  // "Mevcut Videoda Kal" tıklandığında kart kapanmalı ve parti sekmesi 100 kesintisiz kalmalı
+  tab300.elementsById['filmsyncSwitchCancelBtn'].click();
+  assert.strictEqual(tab300.elementsById['filmsync-switch-prompt'], undefined, 'Vazgeçilince onay kartı kapanmalı');
+  assert.strictEqual(h.storageState.activeTabId, 100, 'Mevcut videoda kal seçilince activeTabId 100 kalmalı');
+  // Aynı URL için tekrar tetiklense bile kullanıcı reddettiyse tekrar rahatsız etmemeli
+  h.triggerUpdated(300, 'complete', 'https://www.youtube.com/watch?v=OTHER_B', 'Başka Video B - YouTube');
+  assert.strictEqual(tab300.elementsById['filmsync-switch-prompt'], undefined, 'Reddedilen video URL’si için onay kartı tekrar açılmamalı');
+
+  // İkinci yeni sekme 301: OTHER_C videosu açılıyor ve kullanıcı ONAY ("Bu Videoya Geç") veriyor
+  const tab301 = h.mountTab(301, 'https://www.youtube.com/watch?v=OTHER_C', 'Yeni Video C - YouTube');
+  h.triggerUpdated(301, 'complete', 'https://www.youtube.com/watch?v=OTHER_C', 'Yeni Video C - YouTube');
+  assert.strictEqual(h.storageState.activeTabId, 100, 'Onay öncesi parti hala 100’de');
+  assert(!!tab301.elementsById['filmsync-switch-prompt'], 'Tab 301’de onay kartı çıkmalı');
+
+  tab301.elementsById['filmsyncSwitchConfirmBtn'].click();
+  // confirm-switch-party-video async promises'i flush et
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.strictEqual(h.storageState.activeTabId, 301, 'Onay sonrası activeTabId 301’e taşınmalı');
+  assert.strictEqual(h.storageState.activePartyUrl, 'https://www.youtube.com/watch?v=OTHER_C', 'activePartyUrl OTHER_C olmalı');
+  assert.strictEqual(h.firebaseRooms.GRQS.lastState.url, 'https://www.youtube.com/watch?v=OTHER_C', 'Firebase oda URL’si OTHER_C’ye güncellenmeli');
+  assert.strictEqual(tab100.doc.documentElement.getAttribute('data-filmsync-room-active'), 'false', 'Eski sekme 100 temizce pasifleştirilmeli');
+  assert.strictEqual(tab301.doc.documentElement.getAttribute('data-filmsync-room-active'), 'true', 'Onaylanan yeni sekme 301 aktif parti sekmesi olmalı');
+
+  // Senaryo B: Aynı aktif parti sekmesi içinde YouTube SPA ile farklı videoya geçiş -> onay gelmeden oda URL'si değişmemeli!
+  tab301.win.location.href = 'https://www.youtube.com/watch?v=RECOMMENDED_D';
+  tab301.doc.title = 'Önerilen Video D - YouTube';
+  // startVideoTracking interval'ını tetikle, ardından oluşan 400ms SPA onay timer'ını boşalt
+  const beforeSpaLen = tab301.timers.length;
+  tab301.timers.slice(0, beforeSpaLen).forEach(fn => { try { fn(); } catch (e) {} });
+  tab301.timers.slice(beforeSpaLen).forEach(fn => { try { fn(); } catch (e) {} });
+
+  assert.strictEqual(h.firebaseRooms.GRQS.lastState.url, 'https://www.youtube.com/watch?v=OTHER_C', 'Aynı sekmede SPA ile başka videoya geçince onaysız Firebase güncellenmemeli');
+  assert(!!tab301.elementsById['filmsync-switch-prompt'], 'Aynı sekmede farklı video açılınca onay kartı görünmeli');
+
+  tab301.elementsById['filmsyncSwitchConfirmBtn'].click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(h.firebaseRooms.GRQS.lastState.url, 'https://www.youtube.com/watch?v=RECOMMENDED_D', 'Onay verilince Firebase oda URL’si RECOMMENDED_D olarak güncellenmeli');
+
+  console.log('✅ Test 82: Canlı Çok-Videolu VM — Yeni Sekmede & Aynı Sekmede Onaysız Video Geçişi Engeli ve Onay Akışı Başarılı.');
 }
 

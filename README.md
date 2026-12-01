@@ -4,7 +4,7 @@
 [![Doğrudan ZIP İndir](https://img.shields.io/badge/%F0%9F%93%A5%20Haz%C4%B1r%20Paket-film--partisi--extension.zip-2ed573?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-success?style=for-the-badge&logo=googlechrome)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Version](https://img.shields.io/badge/Version-1.5.2-red?style=for-the-badge)](./extension/manifest.json)
-[![Tests Passing](https://img.shields.io/badge/Tests-80%2F80%20Passing-brightgreen?style=for-the-badge)](./scripts/verify_filmsync.js)
+[![Tests Passing](https://img.shields.io/badge/Tests-82%2F82%20Passing-brightgreen?style=for-the-badge)](./scripts/verify_filmsync.js)
 
 **Film Partisi (FilmSync)**, arkadaşlarınızla farklı cihaz ve tarayıcılarda uzaktan aynı anda **Netflix, YouTube, Amazon Prime Video, Disney+, HDFilmCehennemi, FullHDFilmizlesene, Dizipal** ve tüm HTML5 video sitelerinde eşzamanlı (0-gecikmeli) film ve dizi izlemenizi, sayfa üzerinde yüzen şık cam efektli (2026 Frosted Glass) dikey sohbet paneli üzerinden mesajlaşmanızı ve anlık emoji reaksiyonları fırlatmanızı sağlayan açık kaynaklı bir Web Uzantısıdır (Chrome, Brave, Edge & Safari).
 
@@ -70,7 +70,7 @@ Bu depoda otomatik GitHub Pages dağıtım iş akışı (`.github/workflows/depl
 
 ## 🧪 Doğrulama ve Paketleme
 
-Eklenti ZIP paketini (`docs/film-partisi-extension.zip`), `docs/version.json` SHA-256 güncelleme manifestini yeniden üretmek ve 77 senaryolu regresyon test paketini çalıştırmak için:
+Eklenti ZIP paketini (`docs/film-partisi-extension.zip`), `docs/version.json` SHA-256 güncelleme manifestini yeniden üretmek ve 82 senaryolu regresyon test paketini çalıştırmak için:
 
 ```bash
 npm run build
