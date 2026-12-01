@@ -2,8 +2,11 @@
 const DEFAULT_DIZIPAL_URL = 'https://dizipal1590.com/';
 const DIZIPAL_SHORTLINK_URL = 'https://t.ly/dizipalgiris';
 const UPDATE_MANIFEST_URL = 'https://bekircansnk.github.io/filmsync-watch-party/version.json';
+const UPDATE_MANIFEST_FALLBACK_URL = 'https://raw.githubusercontent.com/bekircansnk/filmsync-watch-party/main/docs/version.json';
 const UPDATE_PORTAL_URL = 'https://bekircansnk.github.io/filmsync-watch-party/';
 const UPDATE_ALARM_NAME = 'filmsync-update-check';
+const ALLOWED_FILENAMES = ['film-partisi-extension.zip', 'FilmPartisi-Guncelle.bat', 'FilmPartisi-Guncelle.command'];
+let lastDiskCheckTs = 0;
 
 function compareSemver(a, b) {
   const pa = String(a || '0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
@@ -52,20 +55,34 @@ async function checkDiskHotReload() {
   return false;
 }
 
+async function fetchRemoteUpdateManifest() {
+  const candidates = [UPDATE_MANIFEST_URL, UPDATE_MANIFEST_FALLBACK_URL];
+  let lastErr = null;
+  for (const baseUrl of candidates) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const resp = await fetch(`${baseUrl}?t=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!resp || !resp.ok) {
+        lastErr = new Error(`HTTP ${resp ? resp.status : 'network_error'}`);
+        continue;
+      }
+      return await resp.json();
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('manifest_unreachable');
+}
+
 async function checkForUpdates() {
   if (await checkDiskHotReload()) {
     return { reloaded: true };
   }
   const currentVersion = (chrome.runtime && chrome.runtime.getManifest) ? (chrome.runtime.getManifest().version || '0.0.0') : '0.0.0';
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 6000);
-    const resp = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!resp || !resp.ok) {
-      throw new Error(`HTTP ${resp ? resp.status : 'network_error'}`);
-    }
-    const remote = await resp.json();
+    const remote = await fetchRemoteUpdateManifest();
     const latestVersion = (remote && remote.version) ? String(remote.version) : currentVersion;
     const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
     const updateInfo = {
@@ -104,7 +121,7 @@ async function checkForUpdates() {
 function scheduleUpdateAlarm() {
   try {
     if (chrome.alarms && chrome.alarms.create) {
-      chrome.alarms.create(UPDATE_ALARM_NAME, { periodInMinutes: 30 });
+      chrome.alarms.create(UPDATE_ALARM_NAME, { periodInMinutes: 15 });
     }
   } catch (e) {}
 }
@@ -492,24 +509,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const targetUrl = (rawUrl.startsWith(allowedPrefix1) || rawUrl.startsWith(allowedPrefix2))
       ? rawUrl
       : `${UPDATE_PORTAL_URL}film-partisi-extension.zip`;
+    const safeFilename = (message && typeof message.filename === 'string' && ALLOWED_FILENAMES.includes(message.filename))
+      ? message.filename
+      : 'film-partisi-extension.zip';
     if (chrome.downloads && chrome.downloads.download) {
       chrome.downloads.download({
         url: targetUrl,
-        filename: 'film-partisi-extension.zip',
+        filename: safeFilename,
         conflictAction: 'overwrite',
         saveAs: false
       }, (downloadId) => {
         if (chrome.runtime.lastError || !downloadId) {
           chrome.tabs.create({ url: targetUrl });
-          sendResponse({ status: 'fallback_tab', url: targetUrl });
+          sendResponse({ status: 'fallback_tab', url: targetUrl, filename: safeFilename });
         } else {
-          sendResponse({ status: 'success', downloadId, url: targetUrl });
+          sendResponse({ status: 'success', downloadId, url: targetUrl, filename: safeFilename });
         }
       });
       return true;
     }
     chrome.tabs.create({ url: targetUrl });
-    sendResponse({ status: 'fallback_tab', url: targetUrl });
+    sendResponse({ status: 'fallback_tab', url: targetUrl, filename: safeFilename });
     return false;
   } else if (message.type === 'open-extensions-page') {
     chrome.tabs.create({ url: 'chrome://extensions/' });
@@ -799,6 +819,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 if (chrome.tabs && chrome.tabs.onActivated) {
   chrome.tabs.onActivated.addListener((activeInfo) => {
+    const now = Date.now();
+    if (now - lastDiskCheckTs >= 180000) {
+      lastDiskCheckTs = now;
+      checkDiskHotReload();
+    }
     if (!activeInfo || !activeInfo.tabId) return;
     chrome.storage.local.get(['roomId', 'username', 'userId', 'hostId', 'hostOnly', 'selectedAvatar'], (res) => {
       if (res && res.roomId) {

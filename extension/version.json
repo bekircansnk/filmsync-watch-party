@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
-  "releasedAt": "2026-12-01T18:37:42.184Z",
-  "notes": "Otomatik GitHub güncelleme motoru, tam saydam oynatıcı overlay ve tekil normal/tam ekran sohbet."
+  "version": "1.5.1",
+  "releasedAt": "2026-12-01T18:50:40.602Z",
+  "notes": "İndirilenler/extension klasörüne yerinde otomatik güncelleme, yedekli sürüm kontrolü ve tek tık yenileme."
 }

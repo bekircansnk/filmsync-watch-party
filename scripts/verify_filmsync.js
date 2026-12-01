@@ -3028,33 +3028,37 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   assert(backgroundJs.includes('function compareSemver('), 'background.js compareSemver fonksiyonunu içermeli');
   assert(backgroundJs.includes('async function checkDiskHotReload()'), 'background.js checkDiskHotReload fonksiyonunu içermeli');
   assert(backgroundJs.includes('async function checkForUpdates()'), 'background.js checkForUpdates fonksiyonunu içermeli');
-  assert(backgroundJs.includes('chrome.alarms.create'), 'background.js periyodik 30 dk chrome.alarms zamanlayıcısı kurmalı');
+  assert(backgroundJs.includes('UPDATE_MANIFEST_FALLBACK_URL'), 'background.js raw.githubusercontent.com fallback URL tanımlamalı');
+  assert(backgroundJs.includes('ALLOWED_FILENAMES'), 'background.js indirme dosya adı beyaz listesi içermeli');
+  assert(backgroundJs.includes('chrome.alarms.create'), 'background.js periyodik 15 dk chrome.alarms zamanlayıcısı kurmalı');
+  assert(backgroundJs.includes('periodInMinutes: 15'), 'background.js alarm periyodu 15 dakika olmalı');
   assert(backgroundJs.includes('chrome.runtime.reload()'), 'background.js diskte yeni sürüm bulunca chrome.runtime.reload() tetiklemeli');
   assert(backgroundJs.includes('chrome.downloads.download'), 'background.js tek tık güncelleme indirmeyi desteklemeli');
   assert(backgroundJs.includes("message.type === 'check-update'"), 'background.js check-update mesajını desteklemeli');
   assert(backgroundJs.includes("message.type === 'download-update'"), 'background.js download-update mesajını desteklemeli');
+  assert(backgroundJs.includes("message.type === 'reload-extension'"), 'background.js reload-extension mesajını desteklemeli');
 
   const semverStart = backgroundJs.indexOf('function compareSemver(a, b)');
   const semverEnd = backgroundJs.indexOf('async function checkDiskHotReload()');
   const semverSandbox = {};
   vm.createContext(semverSandbox);
   vm.runInContext(backgroundJs.slice(semverStart, semverEnd), semverSandbox);
-  assert.strictEqual(semverSandbox.compareSemver('1.5.0', '1.4.1'), 1, '1.5.0 > 1.4.1 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.5.1', '1.4.1'), 1, '1.5.1 > 1.4.1 olmalı');
   assert.strictEqual(semverSandbox.compareSemver('1.10.0', '1.9.9'), 1, '1.10.0 > 1.9.9 olmalı');
-  assert.strictEqual(semverSandbox.compareSemver('1.5.0', '1.5.0'), 0, '1.5.0 === 1.5.0 olmalı');
-  assert.strictEqual(semverSandbox.compareSemver('1.4.9', '1.5.0'), -1, '1.4.9 < 1.5.0 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.5.1', '1.5.1'), 0, '1.5.1 === 1.5.1 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.4.9', '1.5.1'), -1, '1.4.9 < 1.5.1 olmalı');
 
   // 3. Popup UI, kurucu scriptler ve portal entegrasyonu
-  ['updateBannerCard', 'btnDownloadUpdate', 'btnCheckUpdate', 'versionFooterLabel'].forEach(id => {
+  ['updateBannerCard', 'btnDownloadInstaller', 'btnDownloadUpdate', 'btnReloadExtension', 'btnCheckUpdate', 'versionFooterLabel'].forEach(id => {
     assert(popupHtml.includes(id) && popupJs.includes(id), `Popup UI içinde ${id} tanımlı ve bağlı olmalı`);
   });
-  assert(popupJs.includes("type: 'check-update'") && popupJs.includes("type: 'download-update'"), 'popup.js güncelleme mesajlarını göndermeli');
+  assert(popupJs.includes("type: 'check-update'") && popupJs.includes("type: 'download-update'") && popupJs.includes("type: 'reload-extension'"), 'popup.js güncelleme mesajlarını göndermeli');
 
-  assert(macInstaller.includes('shasum -a 256') && macInstaller.includes('LaunchAgents'), 'macOS kurucusu SHA-256 doğrulama ve LaunchAgent içermeli');
-  assert(winInstaller.includes('Get-FileHash') && winInstaller.includes('schtasks'), 'Windows kurucusu SHA-256 doğrulama ve schtasks içermeli');
-  assert(indexHtml.includes('kurulum-mac.command') && indexHtml.includes('kurulum-windows.bat') && indexHtml.includes('version.json'), 'Web portalı macOS/Windows kurucularını ve dinamik version.json okumasını içermeli');
+  assert(macInstaller.includes('shasum -a 256') && macInstaller.includes('LaunchAgents') && macInstaller.includes('Downloads/extension') && macInstaller.includes('raw.githubusercontent.com') && macInstaller.includes('900'), 'macOS kurucusu Downloads/extension hedefi, SHA-256, raw fallback ve 900s LaunchAgent içermeli');
+  assert(winInstaller.includes('Get-FileHash') && winInstaller.includes('schtasks') && winInstaller.includes('shell:Downloads') && winInstaller.includes('/MO 15') && winInstaller.includes('raw.githubusercontent.com'), 'Windows kurucusu shell:Downloads, SHA-256, raw fallback ve 15 dk schtasks içermeli');
+  assert(indexHtml.includes('kurulum-mac.command') && indexHtml.includes('kurulum-windows.bat') && indexHtml.includes('version.json') && indexHtml.includes('İndirilenler\\extension'), 'Web portalı macOS/Windows kurucularını, İndirilenler\\extension bilgisini ve dinamik version.json okumasını içermeli');
 
-  console.log('✅ Test 76: 2-Katmanlı GitHub Otomatik Güncelleme & Disk Hot-Reload Motoru (v1.5.0) Başarılı.');
+  console.log('✅ Test 76: 2-Katmanlı GitHub Otomatik Güncelleme & Downloads/extension Yerinde Güncelleyici (v1.5.1) Başarılı.');
 }
 
 // TEST 75: Netflix/YouTube Ekran Daraltma Yasağı, Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2)
@@ -3367,10 +3371,161 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
     assert.strictEqual(msgList.scrollTop, msgList.scrollHeight, 'fullscreenchange sonrası scrollTop en alta (scrollHeight) sabitlenmeli');
 
     console.log('✅ Test 75: Netflix/YouTube Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2) Başarılı.');
-    console.log('\n🎉 TÜM TESTLER (76/76) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+    runTest77().catch((err) => {
+      console.error('❌ Test 77 Hatası:', err);
+      process.exit(1);
+    });
   }).catch((err) => {
     console.error('❌ Test 75 Hatası:', err);
     process.exit(1);
   });
+}
+
+// TEST 77: Canlı VM Simülasyonu — background.js Güncelleme, Raw Fallback, Disk Hot-Reload & İndirme Güvenlik Kalkanı (v1.5.1)
+async function runTest77() {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const backgroundJs = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+
+  let onMessageListener = null;
+  let badgeText = '';
+  let badgeColor = '';
+  let reloadCalled = false;
+  let diskVersion = '1.5.1';
+  let pagesStatus = 200;
+  let remoteVersion = '1.6.0';
+  const downloadCalls = [];
+  const createdTabs = [];
+  const storageData = {};
+
+  const sandbox = {
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    Date,
+    URL,
+    AbortController: function() { this.signal = {}; this.abort = () => {}; },
+    setTimeout,
+    clearTimeout,
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.startsWith('chrome-extension://test/version.json')) {
+        return { ok: true, status: 200, json: async () => ({ version: diskVersion, notes: 'Disk hot-reload' }) };
+      }
+      if (u.includes('bekircansnk.github.io/filmsync-watch-party/version.json')) {
+        if (pagesStatus !== 200) return { ok: false, status: pagesStatus, json: async () => ({}) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            version: remoteVersion,
+            notes: 'Yeni özellikler',
+            zipUrl: 'https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip',
+            winInstallerUrl: 'https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat'
+          })
+        };
+      }
+      if (u.includes('raw.githubusercontent.com/bekircansnk/filmsync-watch-party/main/docs/version.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            version: remoteVersion,
+            notes: 'Fallback sürüm',
+            zipUrl: 'https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip'
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+    chrome: {
+      runtime: {
+        lastError: null,
+        getManifest: () => ({ version: '1.5.1' }),
+        getURL: (p) => `chrome-extension://test/${p}`,
+        reload: () => { reloadCalled = true; },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } }
+      },
+      storage: {
+        local: {
+          get: (keys, cb) => cb({ ...storageData }),
+          set: (obj, cb) => { Object.assign(storageData, obj); if (cb) cb(); }
+        }
+      },
+      alarms: {
+        create: () => {},
+        onAlarm: { addListener: () => {} }
+      },
+      action: {
+        setBadgeText: ({ text }) => { badgeText = text; },
+        setBadgeBackgroundColor: ({ color }) => { badgeColor = color; }
+      },
+      downloads: {
+        download: (opts, cb) => {
+          downloadCalls.push(opts);
+          if (cb) cb(downloadCalls.length);
+        }
+      },
+      tabs: {
+        query: (q, cb) => cb([]),
+        create: (opts) => { createdTabs.push(opts); },
+        update: () => {},
+        get: () => {},
+        onUpdated: { addListener: () => {} },
+        onActivated: { addListener: () => {} }
+      }
+    }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(backgroundJs, sandbox);
+
+  assert(typeof onMessageListener === 'function', 'background.js runtime.onMessage dinleyicisi kayıtlı olmalı');
+  const sendBgMsg = (msg) => new Promise(resolve => onMessageListener(msg, {}, resolve));
+
+  // Senaryo 1: Yeni sürüm tespiti + YENİ rozeti
+  const r1 = await sendBgMsg({ type: 'check-update' });
+  assert.strictEqual(r1.status, 'success');
+  assert.strictEqual(r1.updateInfo.hasUpdate, true, 'Uzak 1.6.0 > Yerel 1.5.1 olduğunda hasUpdate true olmalı');
+  assert.strictEqual(r1.updateInfo.latestVersion, '1.6.0');
+  assert.strictEqual(badgeText, 'YENİ', 'Yeni sürümde ikon rozeti YENİ olmalı');
+  assert.strictEqual(badgeColor, '#2ed573');
+
+  // Senaryo 2: GitHub Pages 503 dönerse raw.githubusercontent.com fallback çalışmalı
+  pagesStatus = 503;
+  remoteVersion = '1.6.2';
+  const r2 = await sendBgMsg({ type: 'check-update' });
+  assert.strictEqual(r2.updateInfo.hasUpdate, true, 'GitHub Pages 503 durumunda raw fallback ile yeni sürüm bulunmalı');
+  assert.strictEqual(r2.updateInfo.latestVersion, '1.6.2');
+
+  // Senaryo 3: Diskteki version.json yükselmişse chrome.runtime.reload() tetiklenmeli
+  diskVersion = '1.6.2';
+  const r3 = await sendBgMsg({ type: 'check-update' });
+  assert.strictEqual(r3.updateInfo.reloaded, true, 'Diskte yeni sürüm bulunduğunda reloaded: true dönmeli');
+  assert.strictEqual(reloadCalled, true, 'Diskteki yeni sürüm için chrome.runtime.reload() çağrılmalı');
+  assert.strictEqual(badgeText, '', 'Hot-reload öncesi rozet temizlenmeli');
+
+  // Senaryo 4: Zararlı URL ve path traversal dosya adı engellenmeli
+  const r4 = await sendBgMsg({ type: 'download-update', url: 'https://evil.example/payload.exe', filename: '../../evil.exe' });
+  assert.strictEqual(r4.status, 'success');
+  assert.strictEqual(downloadCalls[0].url, 'https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip', 'Güvensiz URL varsayılan güvenli ZIP adresine düşürülmeli');
+  assert.strictEqual(downloadCalls[0].filename, 'film-partisi-extension.zip', 'Beyaz liste dışı filename varsayılan zip adına çekilmeli');
+  assert.strictEqual(downloadCalls[0].conflictAction, 'overwrite', 'Dosya üzerine yazma (overwrite) aktif olmalı');
+
+  // Senaryo 5: Windows kurucu doğrudan İndirilenler'e overwrite ile indirilebilmeli
+  const r5 = await sendBgMsg({
+    type: 'download-update',
+    url: 'https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat',
+    filename: 'FilmPartisi-Guncelle.bat'
+  });
+  assert.strictEqual(r5.status, 'success');
+  assert.strictEqual(downloadCalls[1].url, 'https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat');
+  assert.strictEqual(downloadCalls[1].filename, 'FilmPartisi-Guncelle.bat');
+  assert.strictEqual(downloadCalls[1].conflictAction, 'overwrite');
+
+  console.log('✅ Test 77: Canlı VM Simülasyonu — Güncelleme Kontrolü, Raw Fallback, Disk Hot-Reload & İndirme Güvenlik Kalkanı (v1.5.1) Başarılı.');
+  console.log('\n🎉 TÜM TESTLER (77/77) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
 }
 

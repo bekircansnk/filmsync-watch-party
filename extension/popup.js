@@ -235,14 +235,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const updateBannerCard = document.getElementById('updateBannerCard');
   const updateBannerText = document.getElementById('updateBannerText');
   const updateBannerNotes = document.getElementById('updateBannerNotes');
+  const btnDownloadInstaller = document.getElementById('btnDownloadInstaller');
   const btnDownloadUpdate = document.getElementById('btnDownloadUpdate');
-  const btnOpenExtensions = document.getElementById('btnOpenExtensions');
-  const btnOpenAutoInstaller = document.getElementById('btnOpenAutoInstaller');
+  const btnReloadExtension = document.getElementById('btnReloadExtension');
   const versionFooterLabel = document.getElementById('versionFooterLabel');
   const btnCheckUpdate = document.getElementById('btnCheckUpdate');
 
   let latestUpdateInfo = null;
-  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.0';
+  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.1';
 
   function renderUpdateBanner(info) {
     const curVer = (info && info.currentVersion) || manifestVersion;
@@ -294,33 +294,42 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  if (btnDownloadInstaller) {
+    btnDownloadInstaller.addEventListener('click', () => {
+      const isWin = /windows/i.test(navigator.userAgent || '');
+      const installerUrl = isWin
+        ? ((latestUpdateInfo && latestUpdateInfo.winInstallerUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat')
+        : ((latestUpdateInfo && latestUpdateInfo.macInstallerUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/kurulum-mac.command');
+      const targetFilename = isWin ? 'FilmPartisi-Guncelle.bat' : 'FilmPartisi-Guncelle.command';
+      chrome.runtime.sendMessage({ type: 'download-update', url: installerUrl, filename: targetFilename }, (resp) => {
+        if (chrome.runtime.lastError || !resp || resp.status !== 'success') {
+          chrome.tabs.create({ url: installerUrl });
+          return;
+        }
+        showGlobalToast("İndirilenler'deki FilmPartisi-Guncelle dosyasına 1 kez tıklayın; İndirilenler/extension klasörünüz otomatik güncellenecek!");
+      });
+    });
+  }
+
   if (btnDownloadUpdate) {
     btnDownloadUpdate.addEventListener('click', () => {
       const zipUrl = (latestUpdateInfo && latestUpdateInfo.zipUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip';
-      chrome.runtime.sendMessage({ type: 'download-update', url: zipUrl }, (resp) => {
+      chrome.runtime.sendMessage({ type: 'download-update', url: zipUrl, filename: 'film-partisi-extension.zip' }, (resp) => {
         if (chrome.runtime.lastError || !resp || resp.status !== 'success') {
           chrome.tabs.create({ url: zipUrl });
           return;
         }
-        showGlobalToast('Güncelleme indirildi! Klasöre açıp chrome://extensions üzerinden yenileyin.');
+        showGlobalToast('ZIP İndirilenler klasörüne indirildi (film-partisi-extension.zip)!');
       });
     });
   }
 
-  if (btnOpenExtensions) {
-    btnOpenExtensions.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ type: 'open-extensions-page' }, () => {
-        if (chrome.runtime.lastError) {
-          chrome.tabs.create({ url: 'chrome://extensions/' });
-        }
+  if (btnReloadExtension) {
+    btnReloadExtension.addEventListener('click', () => {
+      showGlobalToast('Eklenti yenileniyor...');
+      chrome.runtime.sendMessage({ type: 'reload-extension' }, () => {
+        if (chrome.runtime.lastError) {}
       });
-    });
-  }
-
-  if (btnOpenAutoInstaller) {
-    btnOpenAutoInstaller.addEventListener('click', () => {
-      const portalUrl = (latestUpdateInfo && latestUpdateInfo.portalUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/';
-      chrome.tabs.create({ url: `${portalUrl}#auto-update` });
     });
   }
 
