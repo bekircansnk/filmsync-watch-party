@@ -1,14 +1,14 @@
 # 🚀 Film Partisi — Geliştirici ve Kurulum Rehberi (SETUP GUIDE)
 
 ---
-title: "Film Partisi Geliştirici ve Ortam Kurulum Kılavuzu"
+title: "Film Partisi Geliştirici, Test ve Yayın Kılavuzu"
 document_type: "SETUP_GUIDE"
-version: "1.2.0"
-date: "2026-10-17"
+version: "1.7"
+date: "2026-12-01"
 audience: "DEVELOPER"
 ---
 
-Bu rehber, **Film Partisi (FilmSync)** projesini GitHub'dan sıfır bir bilgisayara veya yeni bir çalışma ortamına klonlayıp geliştirmeye devam etmek için gereken tüm adımları içerir.
+Bu rehber, **Film Partisi (`12-FilmSync`)** projesini sıfırdan kurmak, `83/83` testle doğrulamak, iki haneli sürüm (`X.Y`) standardıyla paketlemek ve GitHub (`main` + GitHub Pages) üzerine yayınlamak için gereken tüm adımları içerir.
 
 ---
 
@@ -79,24 +79,23 @@ FilmSync saf JavaScript (Vanilla JS, Manifest V3) mimarisiyle yazıldığından 
 
 ---
 
-## 🧪 5. Doğrulama Testlerini Çalıştırma (Verification Suite)
+## 🧪 5. Doğrulama Testleri, Paketleme ve Sürüm Standardı (`npm run build`)
 
-Projede 63 adet kritik senaryoyu (URL normalizasyonu, Netflix Cadmium API zırhı, XSS korumaları, clock skew toleransı, double-escape tam ekran koruması vb.) test eden otomatik bir doğrulama paketi mevcuttur.
+Projede **83 adet** birim ve canlı VM senaryosunu (sürüm tutarlılığı, URL normalizasyonu, YouTube/Netflix/Prime Video adaptörleri, Spacebar kalkanı, sıkı parti sekmesi izolasyonu, sohbet Enter/REST, tıklanabilir geçiş daveti ve popup `Filme Git`) doğrulayan paket bulunur.
 
-Yeni bir geliştirme yaptıktan sonra testleri çalıştırmak için:
-
-```bash
-node scripts/verify_filmsync.js
-```
+1. **İki Haneli Sürüm Kuralı (`X.Y`):** Her yeni sürüm `1.6`, `1.7`, `1.8` biçiminde iki haneli atanır; bkz. [`AGENTS.md`](../AGENTS.md).
+2. **Sözdizimi + Paket + Tam Test Koşumu:**
+   ```bash
+   node --check extension/content.js extension/background.js extension/popup.js extension/inject.js && npm run build
+   ```
+   Bu komut `docs/film-partisi-extension.zip` ve SHA-256 doğrulamalı `docs/version.json` dosyalarını üretip `node scripts/verify_filmsync.js` ile **83/83 PASS** doğrular.
 
 **Beklenen Çıktı:**
-```
---- FilmSync Test Suite Başlatılıyor ---
-✅ Test 1: URL Trailing Slash Normalizasyonu Başarılı.
+```text
+✅ Eklenti ZIP paketi oluşturuldu: .../docs/film-partisi-extension.zip
+✅ Güncelleme manifesti oluşturuldu: .../docs/version.json
 ...
-✅ Test 63: 2026 Frosted Glass (Cam Efekti) Bütüncül UI/UX ve Tasarım Tutarlılığı Başarılı.
-
-🎉 TÜM TESTLER (63/63) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.
+🎉 TÜM TESTLER (83/83) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.
 ```
 
 ---
@@ -113,8 +112,8 @@ Bu script Objective-C `clang` derleyicisini çalıştırır, Safari extension sa
 
 ---
 
-## 🛠️ 7. Geliştirme Protokolü ve Katkı Kuralları
+## 🛠️ 7. Geliştirme Protokolü, Tekil Dal & Yayın Kuralları
 
-- **Kod Standartları:** Türkçe arayüz metinleri, İngilizce değişken ve fonksiyon adları.
-- **Git Dal Stratejisi:** Geliştirmeler için `mac/<ozellik-adi>` veya `feature/<ozellik-adi>` dalı açın; değişiklikleri commit edip uzaka push edin.
-- **Test Şartı:** Kod tabanına dokunulduğunda `node scripts/verify_filmsync.js` çalıştırılarak 0 hata teyit edilmelidir.
+- **Kod & UI Standartları:** Türkçe arayüz (`Film Partisi`), İngilizce kod tanımlayıcıları; `extension/content.js` içinde sıfır `rem` (yalnız `px`).
+- **Tekil Dal Politikası:** Aktif geliştirme tekil `main` dalında yürütülür; uzak repoda bayat/bot dalları biriktirilmez.
+- **Yayın Akışı:** `npm run build` (`83/83 PASS`) → `git commit` → `git tag -a vX.Y` → `git push origin main vX.Y` (GitHub Actions `docs/` portalını otomatik dağıtır).

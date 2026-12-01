@@ -1,10 +1,15 @@
 # 🍿 Film Partisi (FilmSync) — Senkronize Video İzleme & Sohbet Ekosistemi
 
-[![Web Portal & İndir](https://img.shields.io/badge/%F0%9F%8C%90%20Canl%C4%B1%20Web%20Portal%C4%B1-Eklentiyi%20%C4%B0ndir-ff3d47?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/)
-[![Doğrudan ZIP İndir](https://img.shields.io/badge/%F0%9F%93%A5%20Haz%C4%B1r%20Paket-film--partisi--extension.zip-2ed573?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip)
+[![Canlı Web Portalı](https://img.shields.io/badge/%F0%9F%8C%90%20Canl%C4%B1%20Web%20Portal%C4%B1-bekircansnk.github.io-ff3d47?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/)
+[![Doğrudan ZIP İndir](https://img.shields.io/badge/%F0%9F%93%A5%20Haz%C4%B1r%20Paket-v1.7%20ZIP-2ed573?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip)
+[![macOS Kurucu](https://img.shields.io/badge/%F0%9F%8D%8F%20macOS-Otomatik%20Kurulum-0ea5e9?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/kurulum-mac.command)
+[![Windows Kurucu](https://img.shields.io/badge/%F0%9F%AA%9F%20Windows-Otomatik%20Kurulum-2563eb?style=for-the-badge)](https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-success?style=for-the-badge&logo=googlechrome)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Version](https://img.shields.io/badge/Version-1.7-red?style=for-the-badge)](./extension/manifest.json)
-[![Tests Passing](https://img.shields.io/badge/Tests-82%2F82%20Passing-brightgreen?style=for-the-badge)](./scripts/verify_filmsync.js)
+[![Tests Passing](https://img.shields.io/badge/Tests-83%2F83%20Passing-brightgreen?style=for-the-badge)](./scripts/verify_filmsync.js)
+
+> **Doğrudan Bağlantılar:**
+> [🌐 **Web Sayfasını & İndirme Portalını Aç**](https://bekircansnk.github.io/filmsync-watch-party/) &nbsp;|&nbsp; [📥 **Uzantıyı İndir (`film-partisi-extension.zip` v1.7)**](https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip) &nbsp;|&nbsp; [🍏 **macOS Kurucu**](https://bekircansnk.github.io/filmsync-watch-party/kurulum-mac.command) &nbsp;|&nbsp; [🪟 **Windows Kurucu**](https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat)
 
 **Film Partisi (FilmSync)**, arkadaşlarınızla farklı cihaz ve tarayıcılarda uzaktan aynı anda **Netflix, YouTube, Amazon Prime Video, Disney+, HDFilmCehennemi, FullHDFilmizlesene, Dizipal** ve tüm HTML5 video sitelerinde eşzamanlı (0-gecikmeli) film ve dizi izlemenizi, sayfa üzerinde yüzen şık cam efektli (2026 Frosted Glass) dikey sohbet paneli üzerinden mesajlaşmanızı ve anlık emoji reaksiyonları fırlatmanızı sağlayan açık kaynaklı bir Web Uzantısıdır (Chrome, Brave, Edge & Safari).
 
@@ -37,14 +42,19 @@ Bu depoda otomatik GitHub Pages dağıtım iş akışı (`.github/workflows/depl
 
 ## 📑 Hızlı Belge ve Dokümantasyon Fihristi
 
+- 📜 **[Projeye Özel Kurallar & Anayasa (`AGENTS.md`)](./AGENTS.md)**: İki haneli sürüm standardı (`X.Y`), tekil `main` dalı, sıkı sekme izolasyonu ve sohbet/navigasyon kuralları.
 - 🏛️ **[Detaylı Mimari & Sistem Hafızası Dokümanı](./docs/ARCHITECTURE.md)**: 5-katmanlı mimari, saat kayması (clock skew) formülleri, keyframe seek deadband ve güvenlik korumaları.
-- 🚀 **[Geliştirici & Sıfırdan Kurulum Kılavuzu](./docs/SETUP_GUIDE.md)**: Projeyi klonlama, Firebase entegrasyonu ve geliştirici modunda çalıştırma.
+- 🚀 **[Geliştirici, Test & Yayın Kılavuzu](./docs/SETUP_GUIDE.md)**: Klonlama, Firebase entegrasyonu, `npm run build` paketleme ve `83/83` test koşumu.
 - 🩺 **[Hata Teşhis ve Test Protokolü](./docs/DEBUG_PROTOCOL.md)**: Bilinen sorunlar, yarış durumu (race condition) tespiti ve oynatıcı zırhları.
-- 📚 **[Dokümantasyon Ana İndeksi](./docs/README.md)**: Tüm teknik rehberler ve AI hafıza fihristi.
+- 📚 **[Dokümantasyon Ana İndeksi](./docs/README.md)**: Tüm teknik rehberler ve fihrist.
 
 ---
 
-## ✨ Temel Özellikler (v1.3.0 Evrensel Mimari)
+## ✨ Temel Özellikler (`v1.7` Evrensel Mimari)
+
+- **Sıkı Parti Sekmesi İzolasyonu & Onaylı Video Geçişi:** Yalnızca `activeTabId` parti sekmesidir; yeni sekmede 100 farklı video açılsa bile mevcut parti bozulmaz, `#filmsync-switch-prompt` ile onay ister.
+- **Sohbette Tıklanabilir Video Geçiş Daveti & `Filme Git 🎬`:** Arkadaş yeni videoya geçtiğinde diğer kullanıcının sohbeti otomatik açılır ve **`🎬 Bu Videoya Geç →`** tıklanabilir daveti sunar; popup **`Filme Git 🎬`** aktif sekmeyi doğrudan yeni video URL'sine taşır.
+- **Kesintisiz Sohbet & Enter/NumpadEnter Zırhı:** Kopuk input yeniden bağlama, WebAudio hata koruması ve REST `POST` yedeğiyle mesajlar kaybolmaz.
 
 - **3-Katmanlı Klavye Kalkanı (Chat-First Anti-Mute):** Sayfa bağlamında (`EventTarget.prototype.addEventListener` sarmalayıcısı + `window` capture + cross-frame bridge) `Space` ve `Escape` hariç tüm tuşları (`M`, `F`, `K`, `J`, `L`, `C`, `0-9`) oynatıcıdan izole eder; film izlerken hiçbir tuş videoyu sessize almaz veya tam ekrandan çıkarmaz, doğrudan sohbete yazar.
 - **Evrensel Iframe & Tam Ekran Koordinatörü:** `HTMLVideoElement.prototype.requestFullscreen` sarmalayıcısı ve `filmsync-iframe-fullscreen-request` köprüsü sayesinde HDFilmCehennemi, FullHDFilmizlesene, Dizipal gibi iç içe iframe oynatıcılarında ve TR Dublaj / TR Altyazı kaynak geçişlerinde sohbet podu tam ekranın içinde daima görünür kalır.
@@ -70,10 +80,10 @@ Bu depoda otomatik GitHub Pages dağıtım iş akışı (`.github/workflows/depl
 
 ## 🧪 Doğrulama ve Paketleme
 
-Eklenti ZIP paketini (`docs/film-partisi-extension.zip`), `docs/version.json` SHA-256 güncelleme manifestini yeniden üretmek ve 82 senaryolu regresyon test paketini çalıştırmak için:
+Eklenti ZIP paketini (`docs/film-partisi-extension.zip`), `docs/version.json` SHA-256 güncelleme manifestini yeniden üretmek ve **83 senaryolu** regresyon test paketini çalıştırmak için:
 
 ```bash
-npm run build
+node --check extension/content.js extension/background.js extension/popup.js extension/inject.js && npm run build
 ```
 
 ---
@@ -135,8 +145,7 @@ Bu proje MIT lisansı ile korunmaktadır.
 ```
 
 ## 📜 Ajan Anayasası & Hafıza Mimarisi
-- **Evrensel Anayasa:** [`GEMINI.md`](./GEMINI.md) (Global Maestro kuralları)
-- **Yerel Proje Anayasası:** [`AGENTS.md`](./AGENTS.md) (Bu projeye özel kurallar ve standartlar)
-- **Kurumsal Hafıza:** [`.brain/`](./.brain/) (`ACTIVE_CONTEXT.md`, `DECISIONS.md`, `LESSONS.md`, `PATTERNS.md`)
+- **Yerel Proje Anayasası (`[PINNED]`):** [`AGENTS.md`](./AGENTS.md) (İki haneli sürüm `X.Y`, tekil `main` dalı ve proje standartları)
+- **Proje Hafızası:** [`.brain/ACTIVE_CONTEXT.md`](./.brain/ACTIVE_CONTEXT.md) & `~/.gemini_brain/projects/12-FilmSync/`
 - **Dokümantasyon İndeksi:** [`docs/README.md`](./docs/README.md)
 

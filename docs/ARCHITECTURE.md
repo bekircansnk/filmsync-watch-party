@@ -3,8 +3,8 @@
 ---
 title: "Film Partisi — Master Sistem ve Senkronizasyon Mimarisi"
 document_type: "SYSTEM_ARCHITECTURE"
-version: "1.2.0"
-date: "2026-10-17"
+version: "1.7"
+date: "2026-12-01"
 audience: "AI_AGENT & DEVELOPER"
 ---
 
