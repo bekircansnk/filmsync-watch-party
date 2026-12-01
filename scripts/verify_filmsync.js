@@ -3526,6 +3526,635 @@ async function runTest77() {
   assert.strictEqual(downloadCalls[1].conflictAction, 'overwrite');
 
   console.log('✅ Test 77: Canlı VM Simülasyonu — Güncelleme Kontrolü, Raw Fallback, Disk Hot-Reload & İndirme Güvenlik Kalkanı (v1.5.1) Başarılı.');
-  console.log('\n🎉 TÜM TESTLER (77/77) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+  await runTest78();
+  await runTest79();
+  await runTest80();
+  console.log('\n🎉 TÜM TESTLER (80/80) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+}
+
+// TEST 78: Canlı VM 2-İstemcili Co-Controller, Heartbeat Yarışı, Buffering Pause & Metadata PATCH Koruması (v1.5.2)
+async function runTest78() {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const contentJsCode = fs.readFileSync(path.join(__dirname, '../extension/content.js'), 'utf8');
+
+  function createSharedFirebase() {
+    const rooms = {
+      CO88: {
+        hostId: 'host_u',
+        hostOnly: false,
+        password: '',
+        users: {
+          host_u: { username: 'Host', avatar: '🍿' },
+          guest_u: { username: 'Guest', avatar: '🎬' }
+        },
+        lastState: {
+          action: 'play',
+          isPlaying: true,
+          currentTime: 100,
+          url: 'https://www.youtube.com/watch?v=test123',
+          senderId: 'host_u',
+          lastUpdated: 1000000
+        },
+        messages: {},
+        reactions: {}
+      }
+    };
+    const listeners = [];
+    function emit(pathStr) {
+      for (const l of listeners) {
+        if (pathStr === l.path || pathStr.startsWith(l.path + '/') || l.path.startsWith(pathStr + '/')) {
+          const val = getAt(l.path);
+          if (l.event === 'value') {
+            l.cb({ val: () => JSON.parse(JSON.stringify(val ?? null)) });
+          }
+        }
+      }
+    }
+    function getAt(p) {
+      const parts = p.split('/').filter(Boolean);
+      let cur = { rooms, '.info': { serverTimeOffset: 0 } };
+      for (const k of parts) {
+        if (cur == null) return null;
+        cur = cur[k];
+      }
+      return cur;
+    }
+    function setAt(p, val, merge) {
+      const parts = p.split('/').filter(Boolean);
+      let cur = { rooms };
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!cur[parts[i]]) cur[parts[i]] = {};
+        cur = cur[parts[i]];
+      }
+      const last = parts[parts.length - 1];
+      if (merge && cur[last] && typeof cur[last] === 'object') {
+        Object.assign(cur[last], JSON.parse(JSON.stringify(val)));
+      } else {
+        cur[last] = JSON.parse(JSON.stringify(val));
+      }
+      emit(p);
+    }
+    function resolveTs(obj) {
+      if (!obj || typeof obj !== 'object') return obj;
+      const copy = {};
+      for (const [k, v] of Object.entries(obj)) {
+        copy[k] = v === '__TS__' ? Date.now() : resolveTs(v);
+      }
+      return copy;
+    }
+    return {
+      rooms,
+      database: () => ({
+        ref: (p) => ({
+          once: async () => ({ val: () => JSON.parse(JSON.stringify(getAt(p) ?? null)) }),
+          set: async (v) => setAt(p, resolveTs(v), false),
+          update: async (v) => setAt(p, resolveTs(v), true),
+          push: async (v) => setAt(`${p}/${Math.random().toString(36).slice(2)}`, resolveTs(v), false),
+          remove: async () => setAt(p, null, false),
+          limitToLast: () => ({ on: () => {}, off: () => {} }),
+          on: (event, cb) => {
+            listeners.push({ path: p, event, cb });
+            if (event === 'value') {
+              cb({ val: () => JSON.parse(JSON.stringify(getAt(p) ?? null)) });
+            }
+          },
+          off: () => {},
+          onDisconnect: () => ({ remove: async () => {} })
+        }),
+        ServerValue: { TIMESTAMP: '__TS__' }
+      })
+    };
+  }
+
+  function bootClient(sharedFb, { clientUserId, clientName, url, initialTime, initialPaused }) {
+    let nowMs = 1000000;
+    const intervals = [];
+    const timeouts = [];
+    const videoListeners = {};
+    const postMessages = [];
+    const attrs = { 'data-filmsync-inject-loaded': 'true' };
+
+    const videoEl = {
+      tagName: 'VIDEO',
+      isConnected: true,
+      readyState: 4,
+      duration: 4000,
+      currentTime: initialTime,
+      paused: initialPaused,
+      seeking: false,
+      muted: false,
+      volume: 1,
+      playbackRate: 1,
+      src: 'blob:test',
+      currentSrc: 'blob:test',
+      classList: { contains: () => false },
+      getBoundingClientRect: () => ({ width: 1280, height: 720, top: 0, left: 0 }),
+      querySelector: () => null,
+      addEventListener: (t, fn) => {
+        if (!videoListeners[t]) videoListeners[t] = [];
+        videoListeners[t].push(fn);
+      },
+      removeEventListener: (t, fn) => {
+        if (videoListeners[t]) videoListeners[t] = videoListeners[t].filter(f => f !== fn);
+      },
+      play: async () => { videoEl.paused = false; },
+      pause: () => { videoEl.paused = true; },
+      emit: (t) => { (videoListeners[t] || []).forEach(fn => fn({ target: videoEl })); }
+    };
+
+    function createEl(tag) {
+      return {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: { setProperty: () => {} },
+        classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false },
+        children: [],
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        disabled: false,
+        appendChild: (c) => c,
+        remove: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setAttribute: () => {},
+        getAttribute: () => null,
+        querySelector: () => createEl('DIV'),
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus: () => {},
+        blur: () => {}
+      };
+    }
+
+    const storageObj = {
+      roomId: 'CO88',
+      username: clientName,
+      userId: clientUserId,
+      hostId: 'host_u',
+      hostOnly: false,
+      activeTabId: 1
+    };
+
+    const elCache = {};
+    const docObj = {
+      title: 'Test Movie',
+      visibilityState: 'visible',
+      hidden: false,
+      activeElement: null,
+      documentElement: {
+        setAttribute: (k, v) => { attrs[k] = v; },
+        getAttribute: (k) => attrs[k] || null,
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild: () => {}
+      },
+      head: createEl('HEAD'),
+      body: createEl('BODY'),
+      createElement: (tag) => createEl(tag),
+      getElementById: (id) => {
+        if (!elCache[id]) elCache[id] = createEl('DIV');
+        return elCache[id];
+      },
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === 'video' ? [videoEl] : []),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const winObj = {
+      location: { href: url, host: new URL(url).host, hostname: new URL(url).hostname, pathname: new URL(url).pathname, protocol: 'https:', search: '' },
+      document: docObj,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      postMessage: (msg) => {
+        postMessages.push(msg);
+        if (msg && msg.source === 'filmsync-content') {
+          if (msg.action === 'pause') { videoEl.paused = true; videoEl.emit('pause'); }
+          else if (msg.action === 'play') { videoEl.paused = false; videoEl.emit('play'); }
+          else if (msg.action === 'seek') { videoEl.currentTime = msg.value; videoEl.emit('seeked'); }
+        }
+      },
+      focus: () => {},
+      dispatchEvent: () => {},
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' })
+    };
+    winObj.window = winObj;
+    winObj.top = winObj;
+
+    const fakeDate = class extends Date {
+      constructor(...args) { return args.length ? new Date(...args) : new Date(nowMs); }
+      static now() { return nowMs; }
+    };
+
+    const sandbox = {
+      window: winObj,
+      document: docObj,
+      navigator: { userAgent: 'Chrome', connection: { rtt: 50 } },
+      location: winObj.location,
+      URL,
+      URLSearchParams,
+      Date: fakeDate,
+      Math,
+      Set,
+      Map,
+      Array,
+      Object,
+      JSON,
+      Promise,
+      Error,
+      Event: function(t) { this.type = t; },
+      CustomEvent: function(t, d) { this.type = t; this.detail = d && d.detail; },
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      localStorage: { length: 0, key: () => null, getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      performance: { getEntriesByType: () => [] },
+      alert: () => {},
+      setTimeout: (fn, ms) => { const obj = { fn, ms, cleared: false }; timeouts.push(obj); return obj; },
+      clearTimeout: (id) => { if (id) id.cleared = true; },
+      setInterval: (fn, ms) => { const obj = { fn, ms, cleared: false }; intervals.push(obj); return obj; },
+      clearInterval: (id) => { if (id) id.cleared = true; },
+      requestAnimationFrame: (cb) => { if (typeof cb === 'function') cb(); return 1; },
+      firebase: {
+        apps: [{}],
+        initializeApp: () => {},
+        database: Object.assign(sharedFb.database, { ServerValue: { TIMESTAMP: '__TS__' }, forceWebSockets: () => {} })
+      },
+      chrome: {
+        runtime: {
+          lastError: null,
+          getURL: (p) => `chrome-extension://test/${p}`,
+          sendMessage: (m, cb) => { if (m.type === 'get-tab-id' && cb) cb({ tabId: 1 }); else if (cb) cb({}); },
+          onMessage: { addListener: () => {} }
+        },
+        storage: {
+          local: {
+            get: (keys, cb) => cb({ ...storageObj }),
+            set: (obj, cb) => { Object.assign(storageObj, obj); if (cb) cb(); },
+            remove: () => {}
+          },
+          onChanged: { addListener: () => {} }
+        }
+      }
+    };
+
+    vm.runInNewContext(contentJsCode, sandbox);
+    return {
+      sandbox,
+      videoEl,
+      postMessages,
+      advanceTime: async (ms) => {
+        nowMs += ms;
+        const pending = timeouts.splice(0, timeouts.length);
+        for (const t of pending) {
+          if (!t.cleared) t.fn();
+        }
+        for (const iv of intervals) {
+          if (!iv.cleared && iv.ms === 1500) iv.fn();
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      },
+      runDriftTicks: async () => {
+        for (const iv of intervals) {
+          if (!iv.cleared && iv.ms === 5000) iv.fn();
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    };
+  }
+
+  const fb = createSharedFirebase();
+  const host = bootClient(fb, { clientUserId: 'host_u', clientName: 'Host', url: 'https://www.youtube.com/watch?v=test123', initialTime: 100, initialPaused: false });
+  const guest = bootClient(fb, { clientUserId: 'guest_u', clientName: 'Guest', url: 'https://www.youtube.com/watch?v=test123', initialTime: 100, initialPaused: false });
+
+  await host.advanceTime(1600);
+  await guest.advanceTime(1600);
+
+  // 1. Misafir videoyu durdurur (serbest modda) -> Host durmalı ve Host heartbeat misafiri geri başlatmamalı
+  guest.videoEl.paused = true;
+  guest.videoEl.emit('pause');
+  await guest.advanceTime(500);
+  await host.advanceTime(500);
+  assert.strictEqual(fb.rooms.CO88.lastState.isPlaying, false, 'Misafir durdurduğunda Firebase durumu false olmalı');
+  assert.strictEqual(host.videoEl.paused, true, 'Host videosu misafirin pause komutuyla durmalı');
+
+  // 5s drift turu çalıştır: Host kapalı odayı geri başlatmamalı!
+  await host.advanceTime(5000);
+  await host.runDriftTicks();
+  await guest.advanceTime(5000);
+  await guest.runDriftTicks();
+  assert.strictEqual(fb.rooms.CO88.lastState.isPlaying, false, 'Oda duraklatılmışken heartbeat isPlaying: true yazmamalı');
+  assert.strictEqual(guest.videoEl.paused, true, 'Misafir videosu heartbeat yüzünden kendiliğinden başlamamalı');
+
+  // 2. Misafir 3115. saniyeye (51:55) sarar -> Host 3115s'ye geçmeli
+  guest.videoEl.paused = false;
+  guest.videoEl.currentTime = 3115;
+  guest.videoEl.emit('seeked');
+  await guest.advanceTime(300);
+  await host.advanceTime(300);
+  assert.strictEqual(fb.rooms.CO88.lastState.action, 'seek', 'Misafir seek olayı odaya yazılmalı');
+  assert(Math.abs(host.videoEl.currentTime - 3115) <= 2, 'Host videosu misafirin sardığı 3115. saniyeye atlamalı');
+
+  // 3. Seek sonrası 200ms içinde gelen pause yutulmamalı (doğrulanıp odaya iletilmeli)
+  guest.videoEl.paused = true;
+  guest.videoEl.emit('pause');
+  await guest.advanceTime(450);
+  await host.advanceTime(450);
+  assert.strictEqual(fb.rooms.CO88.lastState.isPlaying, false, 'Seek sonrası hemen yapılan pause yutulmamalı, odaya iletilmeli');
+  assert.strictEqual(host.videoEl.paused, true, 'Host da seek sonrası pause ile durmalı');
+
+  // 4. Buffering (readyState === 1) sırasında gelen uzak pause anında videoyu durdurmalı
+  guest.videoEl.paused = false;
+  guest.videoEl.readyState = 1;
+  host.videoEl.paused = true;
+  host.videoEl.emit('pause');
+  await host.advanceTime(500);
+  await guest.advanceTime(200);
+  assert.strictEqual(guest.videoEl.paused, true, 'Buffering (readyState=1) durumunda bile uzak pause komutu anında durdurmalı');
+  guest.videoEl.readyState = 4;
+
+  // 5. Metadata-only PATCH (sadece pageTitle/url güncellemesi) eski seek aksiyonunu tekrar tetiklememeli
+  const beforeMsgCount = guest.postMessages.filter(m => m.action === 'seek').length;
+  fb.database().ref('rooms/CO88/lastState').update({ pageTitle: 'Güncel Başlık', url: 'https://www.youtube.com/watch?v=test123' });
+  await guest.advanceTime(200);
+  const afterMsgCount = guest.postMessages.filter(m => m.action === 'seek').length;
+  assert.strictEqual(afterMsgCount, beforeMsgCount, 'Metadata-only PATCH eski seek aksiyonunu yeniden tetiklememeli');
+
+  // 6. hostOnly: true açıldığında misafir aksiyonu engellenmeli
+  await fb.database().ref('rooms/CO88/hostOnly').set(true);
+  guest.videoEl.paused = false;
+  guest.videoEl.emit('play');
+  await guest.advanceTime(300);
+  assert.strictEqual(fb.rooms.CO88.lastState.isPlaying, false, 'hostOnly=true iken misafir odayı başlatamamalı');
+
+  console.log('✅ Test 78: Canlı VM 2-İstemcili Co-Controller, Heartbeat Koruması, Buffering Pause & Metadata PATCH Zırhı Başarılı.');
+}
+
+// TEST 79: Canlı VM inject.js + content.js Platform Adaptörleri (YouTube, Netflix, Prime Video) & Spacebar Tek-Tetik Kalkanı (v1.5.2)
+async function runTest79() {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const injectJsCode = fs.readFileSync(path.join(__dirname, '../extension/inject.js'), 'utf8');
+  const contentJsCode = fs.readFileSync(path.join(__dirname, '../extension/content.js'), 'utf8');
+
+  // 1. YouTube: Spacebar tek-tetik, #movie_player tek kanal & reklam koruması
+  let ytPlayCount = 0;
+  let ytPauseCount = 0;
+  let ytSeekCalls = [];
+  let ytAdActive = false;
+  let nativeSpaceCount = 0;
+  const ytMessageListeners = [];
+  const docAttrs = { 'data-filmsync-room-active': 'true', 'data-filmsync-chat-open': 'false' };
+
+  const ytMoviePlayer = {
+    classList: { contains: (c) => ytAdActive && c === 'ad-showing' },
+    playVideo: () => { ytPlayCount++; },
+    pauseVideo: () => { ytPauseCount++; },
+    seekTo: (s) => { ytSeekCalls.push(s); }
+  };
+
+  function FakeEventTarget() {}
+  const nativeListeners = {};
+  FakeEventTarget.prototype.addEventListener = function(type, fn) {
+    if (!nativeListeners[type]) nativeListeners[type] = [];
+    nativeListeners[type].push(fn);
+  };
+
+  const ytDoc = {
+    hidden: false,
+    activeElement: { tagName: 'BUTTON', getAttribute: () => 'button', blurCalled: false, blur() { this.blurCalled = true; } },
+    documentElement: {
+      setAttribute: (k, v) => { docAttrs[k] = v; },
+      getAttribute: (k) => docAttrs[k] || null
+    },
+    querySelector: (sel) => {
+      if (sel === '#movie_player') return ytMoviePlayer;
+      if (sel.includes('ad-showing') && ytAdActive) return ytMoviePlayer;
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+  const ytWin = {
+    location: { host: 'www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch' },
+    document: ytDoc,
+    addEventListener: (t, fn) => { if (t === 'message') ytMessageListeners.push(fn); },
+    postMessage: (msg) => { ytMessageListeners.forEach(fn => fn({ source: ytWin, data: msg })); }
+  };
+  ytWin.window = ytWin;
+  ytWin.top = ytWin;
+
+  const ytSandbox = {
+    window: ytWin,
+    document: ytDoc,
+    Element: { prototype: {} },
+    HTMLVideoElement: { prototype: {} },
+    EventTarget: FakeEventTarget,
+    PointerEvent: function() {},
+    Date,
+    Math,
+    Object,
+    Array,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0
+  };
+  vm.runInNewContext(injectJsCode, ytSandbox);
+
+  // Sayfa Space listener'ını sarılmış addEventListener üzerinden kaydet
+  const playerSpaceTarget = new FakeEventTarget();
+  playerSpaceTarget.addEventListener('keydown', () => { nativeSpaceCount++; });
+  playerSpaceTarget.addEventListener('keyup', () => { nativeSpaceCount++; });
+  const spaceEv = { key: ' ', code: 'Space', target: ytDoc.activeElement, ctrlKey: false, metaKey: false, altKey: false, stopPropagation: () => {} };
+  (nativeListeners.keydown || []).forEach(fn => fn(spaceEv));
+  (nativeListeners.keyup || []).forEach(fn => fn(spaceEv));
+  assert.strictEqual(nativeSpaceCount, 0, 'Oda aktifken MAIN-world YouTube Space keydown/keyup dinleyicisi bloklanmalı (çift tetiklenme olmamalı)');
+
+  // Normal seek çalışmalı, reklam varken seek atlanmalı
+  ytMessageListeners.forEach(fn => fn({ source: ytWin, data: { source: 'filmsync-content', action: 'seek', value: 120 } }));
+  assert.deepStrictEqual(ytSeekCalls, [120], 'YouTube normal modda seekTo(120, true) çağrılmalı');
+  ytAdActive = true;
+  ytMessageListeners.forEach(fn => fn({ source: ytWin, data: { source: 'filmsync-content', action: 'seek', value: 5 } }));
+  assert.deepStrictEqual(ytSeekCalls, [120], 'YouTube reklam oynarken (ad-showing) seekTo uygulanmamalı');
+
+  // 2. Netflix: getBusy() === undefined/0/"" hazır kabul edilmeli & SPA reset çalışmalı (Gerçek VM çalıştırması)
+  const nfMessageListeners = [];
+  const nfPostedMessages = [];
+  const nfSandbox = {
+    window: {
+      location: { host: 'www.netflix.com', href: 'https://www.netflix.com/watch/111', pathname: '/watch/111' },
+      addEventListener: (t, fn) => { if (t === 'message') nfMessageListeners.push(fn); },
+      postMessage: (msg) => {
+        nfPostedMessages.push(msg);
+        nfMessageListeners.forEach(fn => fn({ source: nfSandbox.window, data: msg }));
+      }
+    },
+    document: { hidden: false, documentElement: { setAttribute: () => {}, getAttribute: () => null }, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {} },
+    Element: { prototype: {} },
+    HTMLVideoElement: { prototype: {} },
+    EventTarget: { prototype: { addEventListener: () => {} } },
+    Date,
+    Math,
+    Object,
+    Array,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0
+  };
+  nfSandbox.window.window = nfSandbox.window;
+  nfSandbox.window.top = nfSandbox.window;
+  let nfPauseCalls = 0;
+  let nfSeekCalls = [];
+  const nfMockPlayer = {
+    play: () => {},
+    pause: () => { nfPauseCalls++; },
+    seek: (ms) => { nfSeekCalls.push(ms); },
+    isReady: () => true,
+    getBusy: () => undefined,
+    getDuration: () => 5400000,
+    getCurrentTime: () => 10000,
+    isPaused: () => false
+  };
+  nfSandbox.window.netflix = {
+    appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer: { getAllPlayerSessionIds: () => ['watch-111'], getVideoPlayerBySessionId: () => nfMockPlayer } }) } } }
+  };
+  vm.runInNewContext(injectJsCode, nfSandbox);
+  nfMessageListeners.forEach(fn => fn({ source: nfSandbox.window, data: { source: 'filmsync-content', action: 'ping-player' } }));
+  nfMessageListeners.forEach(fn => fn({ source: nfSandbox.window, data: { source: 'filmsync-content', action: 'pause' } }));
+  nfMessageListeners.forEach(fn => fn({ source: nfSandbox.window, data: { source: 'filmsync-content', action: 'seek', value: 120 } }));
+  assert(nfPostedMessages.some(m => m.source === 'filmsync-inject' && m.action === 'player-ready' && m.platform === 'netflix'), 'Netflix getBusy() === undefined iken player-ready sinyali dönmeli');
+  assert.strictEqual(nfPauseCalls, 1, 'Netflix VM pause komutu player.pause() çağırmalı');
+  assert.strictEqual(nfSeekCalls.length, 1, 'Netflix VM seek(120) komutu player.seek() çağırmalı');
+
+  // SPA bölüm geçişinde (/watch/111 -> /watch/222) sıfırlanıp tekrar player-ready sinyali dönmeli
+  const readyCountBeforeNav = nfPostedMessages.filter(m => m.source === 'filmsync-inject' && m.action === 'player-ready').length;
+  nfSandbox.window.location.pathname = '/watch/222';
+  nfSandbox.window.location.href = 'https://www.netflix.com/watch/222';
+  nfMessageListeners.forEach(fn => fn({ source: nfSandbox.window, data: { source: 'filmsync-content', action: 'ping-player' } }));
+  const readyCountAfterNav = nfPostedMessages.filter(m => m.source === 'filmsync-inject' && m.action === 'player-ready').length;
+  assert.strictEqual(readyCountAfterNav, readyCountBeforeNav + 1, 'Netflix SPA path değişiminde yeni player-ready sinyali gönderilmeli');
+
+  // 2b. Amazon Prime Video: Gerçek VM üzerinde React Fiber seekBar.seekToPosition & handlePlayPause doğrulaması
+  const primeMessageListeners = [];
+  const primePostedMessages = [];
+  let primeSeekMs = null;
+  let primePlayPauseCount = 0;
+  const primePlayerEl = {
+    __reactFiber$test: {
+      return: {
+        stateNode: {
+          props: {
+            context: {
+              seekBar: { seekToPosition: (ms) => { primeSeekMs = ms; } }
+            }
+          },
+          handlePlayPause: () => { primePlayPauseCount++; }
+        },
+        return: null
+      }
+    },
+    querySelectorAll: () => []
+  };
+  const primeVideoEl = {
+    readyState: 4,
+    paused: false,
+    src: 'blob:prime',
+    getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+    play: async () => {},
+    pause: () => {}
+  };
+  const primeWin = {
+    location: { host: 'www.primevideo.com', href: 'https://www.primevideo.com/detail/B09XYZ1234', pathname: '/detail/B09XYZ1234' },
+    addEventListener: (t, fn) => { if (t === 'message') primeMessageListeners.push(fn); },
+    postMessage: (msg) => {
+      primePostedMessages.push(msg);
+      primeMessageListeners.forEach(fn => fn({ source: primeWin, data: msg }));
+    }
+  };
+  primeWin.window = primeWin;
+  primeWin.top = primeWin;
+  const primeSandbox = {
+    window: primeWin,
+    document: {
+      hidden: false,
+      documentElement: { setAttribute: () => {}, getAttribute: () => null },
+      querySelector: (sel) => (sel && sel.includes('.dv-player-fullscreen') ? primePlayerEl : null),
+      querySelectorAll: (sel) => (sel === 'video' ? [primeVideoEl] : []),
+      addEventListener: () => {}
+    },
+    Element: { prototype: {} },
+    HTMLVideoElement: { prototype: {} },
+    EventTarget: { prototype: { addEventListener: () => {} } },
+    Date,
+    Math,
+    Object,
+    Array,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0
+  };
+  vm.runInNewContext(injectJsCode, primeSandbox);
+  primeMessageListeners.forEach(fn => fn({ source: primeWin, data: { source: 'filmsync-content', action: 'seek', value: 95 } }));
+  primeMessageListeners.forEach(fn => fn({ source: primeWin, data: { source: 'filmsync-content', action: 'pause' } }));
+  assert.strictEqual(primeSeekMs, 95000, 'Prime Video VM seek(95) React seekBar.seekToPosition(95000) çağırmalı');
+  assert.strictEqual(primePlayPauseCount, 1, 'Prime Video VM pause React handlePlayPause çağırmalı');
+  assert(primePostedMessages.some(m => m.source === 'filmsync-inject' && m.action === 'command-executed' && m.platform === 'prime' && m.skipped === false), 'Prime Video command-executed sinyali yayınlanmalı');
+
+  assert(injectJsCode.includes("busy !== undefined && busy !== false && busy !== 0 && busy !== ''"), 'isNetflixPlayerReady getBusy() === undefined/0/"" değerlerini hazır saymalı');
+  assert(injectJsCode.includes('resetNetflixStateIfPathChanged'), 'Netflix SPA bölüm geçişinde hazır durumu sıfırlamalı');
+  assert(injectJsCode.includes('executePrimeCommand') && injectJsCode.includes('seekBar.seekToPosition'), 'inject.js Amazon Prime Video React Fiber adaptörünü barındırmalı');
+  assert(!contentJsCode.includes("if (PlayerAdapter.isNetflix() && !isPlatformPlayerReady) {\n    return;\n  }"), 'Netflix video readyState >= 2 iken medya olayı drop edilmemeli');
+
+  // 3. Prime Video URL & ASIN normalizasyonu testi
+  const bgJsCode = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+  const urlSandbox = { URL, console: { log: () => {}, error: () => {} } };
+  const fnMatch = bgJsCode.match(/function isMovieWatchUrl[\s\S]*?function areUrlsSameMovie[\s\S]*?\n\}/);
+  assert(fnMatch, 'background.js URL yardımcı fonksiyonları çıkarılabilmeli');
+  vm.runInNewContext(fnMatch[0], urlSandbox);
+  assert.strictEqual(urlSandbox.isMovieWatchUrl('https://www.amazon.com.tr/gp/video/detail/B09XYZ1234/ref=atv_dp'), true, 'amazon.com.tr/gp/video/detail izleme URL olarak tanınmalı');
+  assert.strictEqual(urlSandbox.areUrlsSameMovie(
+    'https://www.amazon.com.tr/gp/video/detail/B09XYZ1234?autoplay=1',
+    'https://www.primevideo.com/region/eu/detail/B09XYZ1234'
+  ), true, 'Amazon ve Prime Video bölgesel URL’leri aynı ASIN üzerinden eşleşmeli');
+
+  console.log('✅ Test 79: Canlı VM Platform Adaptörleri (YouTube, Netflix, Amazon Prime Video) & Spacebar Kalkanı Başarılı.');
+}
+
+// TEST 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated (forceSync: false) & v1.5.2 Bütünlüğü
+async function runTest80() {
+  const fs = require('fs');
+  const path = require('path');
+  const crypto = require('crypto');
+
+  const popupJs = fs.readFileSync(path.join(__dirname, '../extension/popup.js'), 'utf8');
+  const bgJs = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
+  const extVer = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/version.json'), 'utf8'));
+  const docsVer = JSON.parse(fs.readFileSync(path.join(__dirname, '../docs/version.json'), 'utf8'));
+  const zipBuf = fs.readFileSync(path.join(__dirname, '../docs/film-partisi-extension.zip'));
+
+  assert(popupJs.includes('preferredHostOnly'), 'popup.js katılınan odaya ait hostOnly ayarını yeni oda tercihinden (preferredHostOnly) izole etmeli');
+  assert(popupJs.includes("chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId', 'hostOnly']"), 'Odadan ayrılırken hostOnly temizlenmeli');
+  assert(bgJs.includes('forceSync: false'), 'background.js sekme aktivasyonunda (onActivated) gereksiz forceSync tetiklememeli');
+
+  assert.strictEqual(manifest.version, '1.5.2', 'manifest.json v1.5.2 olmalı');
+  assert.strictEqual(pkg.version, '1.5.2', 'package.json v1.5.2 olmalı');
+  assert.strictEqual(extVer.version, '1.5.2', 'extension/version.json v1.5.2 olmalı');
+  assert.strictEqual(docsVer.version, '1.5.2', 'docs/version.json v1.5.2 olmalı');
+  const zipSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
+  assert.strictEqual(docsVer.sha256, zipSha, 'v1.5.2 docs/version.json sha256 değeri ZIP ile birebir eşleşmeli');
+
+  console.log('✅ Test 80: popup.js preferredHostOnly İzolasyonu, background.js onActivated & v1.5.2 Bütünlük Doğrulaması Başarılı.');
 }
 

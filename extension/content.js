@@ -106,6 +106,46 @@ let lastTrustedVolume = 1.0;
 let lastForwardedKeySignature = '';
 let lastForwardedKeyTime = 0;
 let lastForwardedKeyVal = '';
+let lastLocalUserActionTimestamp = 0;
+let lastLocalUserActionType = '';
+let lastRemoteStateReceivedAt = 0;
+let lastAppliedStateSignature = '';
+let lastHandledSpaceTimestamp = 0;
+let lastHostOnlyToastTimestamp = 0;
+let pendingPauseVerifyTimer = null;
+let lastUserPlayerInteractionTs = 0;
+let listenersAttachedToCurrentVideo = false;
+
+function markLocalUserAction(type) {
+  lastLocalUserActionTimestamp = Date.now();
+  lastLocalUserActionType = type || '';
+}
+
+function isInjectLoadedInPage() {
+  try {
+    return Boolean(document.documentElement && document.documentElement.getAttribute('data-filmsync-inject-loaded') === 'true');
+  } catch (e) {
+    return false;
+  }
+}
+
+function isYouTubeAdActive() {
+  try {
+    if (!PlayerAdapter.isYouTube()) return false;
+    return Boolean(document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout'));
+  } catch (e) {
+    return false;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', (e) => {
+    try {
+      if (e && e.target && e.target.closest && e.target.closest('#filmsync-root')) return;
+      lastUserPlayerInteractionTs = Date.now();
+    } catch (err) {}
+  }, true);
+}
 
 // UI, Otomatik Gizleme, Medya Takibi ve Cross-Frame Durum Değişkenleri (TDZ Korumalı Üst Bildirim)
 let forceSyncDebounceTimer = null;
@@ -372,13 +412,20 @@ function findBestVideoElement() {
     try {
       const rect = v.getBoundingClientRect();
       const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+      const style = (typeof window.getComputedStyle === 'function') ? window.getComputedStyle(v) : null;
+      if (area === 0 || (style && (style.display === 'none' || style.visibility === 'hidden'))) {
+        score -= 500;
+      }
       if (area > 10000) score += 100; // Görünür boyutta video
       if (area > 100000) score += 200; // Ana oynatıcı boyutunda video
       if (v.src || v.currentSrc || v.querySelector('source')) score += 50;
       if (!isNaN(v.duration) && v.duration > 30) score += 150; // Uzun süreli gerçek film/dizi
       if (!v.paused) score += 80;
       if (v.readyState >= 2) score += 40;
-      if (v.classList.contains('html5-main-video') || v.classList.contains('jw-video')) score += 200;
+      if (v.classList.contains('html5-main-video') || v.classList.contains('jw-video')) score += 300;
+      if (v.closest && v.closest('.watch-video, [data-uia="player"], .dv-player-fullscreen, .webPlayerSDKContainer, .atvwebplayersdk-video-surface')) {
+        score += 300;
+      }
     } catch (e) {}
 
     if (score > bestScore) {
@@ -399,88 +446,105 @@ const PlayerAdapter = {
 
   play: () => {
     try {
-
-    const vid = videoElement || findBestVideoElement();
-    if (PlayerAdapter.isNetflix()) {
-      window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
-    } else if (PlayerAdapter.isDisney()) {
-      window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
-      if (vid && vid.paused) vid.play().catch(() => {});
-    } else if (PlayerAdapter.isYouTube()) {
-      window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
-      if (vid && vid.paused) vid.play().catch(() => {});
-    } else {
-      window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
-      if (vid && vid.paused) vid.play().catch(() => {});
-    }
-      } catch (err) {
+      const vid = videoElement || findBestVideoElement();
+      if (PlayerAdapter.isNetflix()) {
+        window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
+      } else if (PlayerAdapter.isYouTube() || PlayerAdapter.isPrime()) {
+        if (isInjectLoadedInPage()) {
+          window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
+        } else if (vid && vid.paused) {
+          vid.play().catch(() => {});
+        }
+      } else if (PlayerAdapter.isDisney()) {
+        window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
+        if (vid && vid.paused) vid.play().catch(() => {});
+      } else {
+        window.postMessage({ source: 'filmsync-content', action: 'play' }, '*');
+        if (vid && vid.paused) vid.play().catch(() => {});
+      }
+    } catch (err) {
       Logger.error('PlayerAdapter.play hatası:', err);
     }
   },
 
   pause: () => {
     try {
-
-    const vid = videoElement || findBestVideoElement();
-    if (PlayerAdapter.isNetflix()) {
-      window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
-    } else if (PlayerAdapter.isDisney()) {
-      window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
-      if (vid && !vid.paused) vid.pause();
-    } else if (PlayerAdapter.isYouTube()) {
-      window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
-      if (vid && !vid.paused) vid.pause();
-    } else {
-      window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
-      if (vid && !vid.paused) vid.pause();
-    }
-      } catch (err) {
+      const vid = videoElement || findBestVideoElement();
+      if (PlayerAdapter.isNetflix()) {
+        window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
+      } else if (PlayerAdapter.isYouTube() || PlayerAdapter.isPrime()) {
+        if (isInjectLoadedInPage()) {
+          window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
+        } else if (vid && !vid.paused) {
+          vid.pause();
+        }
+      } else if (PlayerAdapter.isDisney()) {
+        window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
+        if (vid && !vid.paused) vid.pause();
+      } else {
+        window.postMessage({ source: 'filmsync-content', action: 'pause' }, '*');
+        if (vid && !vid.paused) vid.pause();
+      }
+    } catch (err) {
       Logger.error('PlayerAdapter.pause hatası:', err);
     }
   },
 
   seek: (seconds) => {
     try {
-
-    const vid = videoElement || findBestVideoElement();
-    if (PlayerAdapter.isNetflix()) {
-      window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
-    } else if (PlayerAdapter.isDisney()) {
-      window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
-      if (vid) {
-        try { vid.currentTime = seconds; } catch (e) {}
+      const vid = videoElement || findBestVideoElement();
+      if (PlayerAdapter.isNetflix()) {
+        window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
+      } else if (PlayerAdapter.isYouTube() || PlayerAdapter.isPrime()) {
+        if (isInjectLoadedInPage()) {
+          window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
+        } else if (vid && Math.abs(vid.currentTime - seconds) > 0.5) {
+          try { vid.currentTime = seconds; } catch (e) {}
+        }
+      } else if (PlayerAdapter.isDisney()) {
+        window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
+        if (vid) {
+          try { vid.currentTime = seconds; } catch (e) {}
+        }
+      } else {
+        window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
+        if (vid) {
+          try { vid.currentTime = seconds; } catch (e) {}
+        }
       }
-    } else if (PlayerAdapter.isYouTube()) {
-      window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
-      if (vid && Math.abs(vid.currentTime - seconds) > 0.5) {
-        try { vid.currentTime = seconds; } catch (e) {}
-      }
-    } else {
-      window.postMessage({ source: 'filmsync-content', action: 'seek', value: seconds }, '*');
-      if (vid) {
-        try { vid.currentTime = seconds; } catch (e) {}
-      }
-    }
-      } catch (err) {
+    } catch (err) {
       Logger.error('PlayerAdapter.seek hatası:', err);
     }
   }
 };
 
 function toggleVideoPlayPause() {
+  if (hostOnly && userId !== hostId) {
+    const now = Date.now();
+    if (now - lastHostOnlyToastTimestamp > 4000) {
+      lastHostOnlyToastTimestamp = now;
+      showNotificationToast('Film Partisi', 'Kontrol sadece oda sahibinde 🔒');
+    }
+    return false;
+  }
   const vid = videoElement || findBestVideoElement();
   if (vid) {
+    markLocalUserAction(vid.paused ? 'play' : 'pause');
+    lastUserPlayerInteractionTs = Date.now();
     if (vid.paused) {
       PlayerAdapter.play();
     } else {
       PlayerAdapter.pause();
     }
     return true;
-  } else if (PlayerAdapter.isNetflix() || PlayerAdapter.isDisney() || PlayerAdapter.isYouTube()) {
-    if (lastKnownState && lastKnownState.isPlaying) {
-      PlayerAdapter.pause();
-    } else {
+  } else if (PlayerAdapter.isNetflix() || PlayerAdapter.isDisney() || PlayerAdapter.isYouTube() || PlayerAdapter.isPrime()) {
+    const nextIsPlay = !(lastKnownState && lastKnownState.isPlaying);
+    markLocalUserAction(nextIsPlay ? 'play' : 'pause');
+    lastUserPlayerInteractionTs = Date.now();
+    if (nextIsPlay) {
       PlayerAdapter.play();
+    } else {
+      PlayerAdapter.pause();
     }
     return true;
   } else if (window === window.top && hasChildFrameVideo) {
@@ -556,6 +620,13 @@ function normalizeMovieUrl(url) {
     if (parsed.hostname.includes('disneyplus.com') && disneyMatch) {
       return `https://www.disneyplus.com/video/${disneyMatch[1]}`;
     }
+    // Prime Video / Amazon: ASIN tabanlı kanonik URL
+    if (parsed.hostname.includes('primevideo.com') || parsed.hostname.includes('amazon.')) {
+      const primeAsinMatch = parsed.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || parsed.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      if (primeAsinMatch) {
+        return `${parsed.origin}/detail/${primeAsinMatch[1].toUpperCase()}`;
+      }
+    }
     // Genel video siteleri: query ve hash'i kırp, trailing slash temizle
     return `${parsed.origin}${parsed.pathname}`.replace(/\/$/, '');
   } catch (e) {
@@ -571,11 +642,19 @@ function areUrlsSameMovie(url1, url2) {
   const n2 = normalizeMovieUrl(url2);
   if (n1 && n2 && n1 === n2) return true;
 
-  // TR Dublaj / TR Altyazı / Part 1-2 alt sekme geçişlerinde (ör. /film-izle/1 vs /film-izle/2)
-  // aynı filmin farklı dil/kaynak alternatifiyse kullanıcıyı zorla yönlendirme döngüsüne sokma:
+  // Prime Video / Amazon bölgesel farklarını (/region/eu/detail/ASIN vs amazon.com.tr/gp/video/detail/ASIN) eşleştir
   try {
     const p1 = new URL(n1);
     const p2 = new URL(n2);
+    const isPrime1 = p1.hostname.includes('primevideo.com') || p1.hostname.includes('amazon.');
+    const isPrime2 = p2.hostname.includes('primevideo.com') || p2.hostname.includes('amazon.');
+    if (isPrime1 && isPrime2) {
+      const asin1 = p1.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || p1.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      const asin2 = p2.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || p2.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      if (asin1 && asin2 && asin1[1].toUpperCase() === asin2[1].toUpperCase()) {
+        return true;
+      }
+    }
     const isBothDizipal = /dizipal\d*\./i.test(p1.hostname) && /dizipal\d*\./i.test(p2.hostname);
     if (isBothDizipal && p1.pathname.replace(/\/$/, '') === p2.pathname.replace(/\/$/, '') && p1.pathname.length > 1) {
       return true;
@@ -617,8 +696,8 @@ function isMovieWatchUrl(url) {
   if (u.includes('disneyplus.com')) {
     return u.includes('disneyplus.com/video/') || u.includes('/video/');
   }
-  if (u.includes('primevideo.com')) {
-    return u.includes('primevideo.com/detail') || u.includes('primevideo.com/watch') || u.includes('primevideo.com/region/') || u.includes('primevideo.com/gp/video');
+  if (u.includes('primevideo.com') || u.includes('amazon.')) {
+    return u.includes('/detail') || u.includes('/watch') || u.includes('/region/') || u.includes('/gp/video');
   }
 
   if (
@@ -716,6 +795,12 @@ window.addEventListener('message', (event) => {
   if (event.data.source === 'filmsync-inject' && event.data.action === 'player-ready') {
     Logger.log('[FilmSync Content] Injected scriptten player-ready sinyali alındı:', event.data.platform);
     isPlatformPlayerReady = true;
+  } else if (event.data.source === 'filmsync-inject' && event.data.action === 'command-executed') {
+    if (event.data.skipped === true && isProgrammaticSeeking) {
+      setTimeout(() => {
+        finishProgrammaticSync();
+      }, 120);
+    }
   }
 });
 
@@ -1369,6 +1454,8 @@ function setupFirebaseListeners() {
   });
   db.ref(`rooms/${roomId}/hostOnly`).on('value', (snap) => {
     hostOnly = !!snap.val();
+    chrome.storage.local.set({ hostOnly });
+    broadcastChatState(isChatOpenInTop);
   });
 
   // 1. Medya Durumunu Dinle
@@ -1376,8 +1463,13 @@ function setupFirebaseListeners() {
     const state = snapshot.val();
     if (!state) return;
     lastKnownState = state;
+    lastRemoteStateReceivedAt = Date.now();
     updateRoomInfoBar( null, state );
     if (state.senderId === userId) return;
+
+    const sig = `${state.action || ''}|${state.senderId || ''}|${state.lastUpdated || 0}|${Math.round((Number(state.currentTime) || 0) * 10)}|${Boolean(state.isPlaying)}`;
+    if (sig === lastAppliedStateSignature) return;
+    lastAppliedStateSignature = sig;
 
     if (isSyncing) {
       pendingState = state;
@@ -1478,7 +1570,11 @@ function ensureVideoReady(callback, retriesLeft = 25) {
     return;
   }
 
-  if (activeVideo) videoElement = activeVideo;
+  if (activeVideo && activeVideo !== videoElement) {
+    attachVideoElement(activeVideo);
+  } else if (activeVideo && !listenersAttachedToCurrentVideo) {
+    setupVideoListeners();
+  }
 
   if (PlayerAdapter.isNetflix()) {
     if (videoElement && videoElement.readyState >= 2 && isPlatformPlayerReady) {
@@ -1534,11 +1630,15 @@ function finishProgrammaticSync() {
 }
 
 // Programatik Senkronizasyon Yürütücü (Kilit & Döngü Korumalı)
-function executeProgrammaticSync(targetSeconds, syncAction) {
+function executeProgrammaticSync(targetSeconds, syncAction, opts = {}) {
+  const expectsSeek = opts.expectsSeek !== false;
+  const timeoutMs = opts.timeoutMs || (expectsSeek ? (PlayerAdapter.isNetflix() ? 1600 : 1200) : 650);
   isSyncing = true;
-  isProgrammaticSeeking = true;
-  lastProgrammaticSeekTime = targetSeconds;
-  lastProgrammaticSeekTimestamp = Date.now();
+  isProgrammaticSeeking = !!expectsSeek;
+  if (expectsSeek) {
+    lastProgrammaticSeekTime = targetSeconds;
+    lastProgrammaticSeekTimestamp = Date.now();
+  }
 
   if (syncSafetyTimer) clearTimeout(syncSafetyTimer);
 
@@ -1550,7 +1650,7 @@ function executeProgrammaticSync(targetSeconds, syncAction) {
 
   syncSafetyTimer = setTimeout(() => {
     finishProgrammaticSync();
-  }, 2500);
+  }, timeoutMs);
 }
 
 // Uzak Durumu Videoya Uygula
@@ -1570,11 +1670,43 @@ function applyRemoteState(state) {
     }
   }
 
+  if (isYouTubeAdActive()) {
+    Logger.log('[FilmSync] YouTube reklamı oynuyor, uzak durum uygulaması atlandı.');
+    return;
+  }
+
+  const isHeartbeat = state.action === 'heartbeat';
+  const localActionAge = Date.now() - lastLocalUserActionTimestamp;
+  if (isHeartbeat) {
+    if (localActionAge < 4500) {
+      return;
+    }
+    if (videoElement && videoElement.paused && lastLocalUserActionType === 'pause' && localActionAge < 8000) {
+      return;
+    }
+  }
+
   ensureVideoReady((isReady) => {
     if (!isReady || !videoElement) return;
+    if (isYouTubeAdActive()) return;
 
-    // Video buffering veya seeking halindeyse hard seek yapıp CDN buffer'ı tekrar çökertme
+    if (isHeartbeat && videoElement.seeking) return;
+
+    const now = getEstimatedServerTime();
+    const timeDiff = state.isPlaying ? Math.max(0, (now - (state.lastUpdated || now)) / 1000) : 0;
+    const targetTime = state.currentTime + timeDiff;
+    const drift = Math.abs(videoElement.currentTime - targetTime);
+
+    const needsPlay = state.isPlaying && videoElement.paused;
+    const needsPause = !state.isPlaying && !videoElement.paused;
+
+    // Video buffering veya seeking halindeyse önce anlık duraklatma emrini kaçırma; sadece seek'i ertele
     if (videoElement.seeking || videoElement.readyState < 2) {
+      if (needsPause) {
+        executeProgrammaticSync(state.currentTime, () => {
+          PlayerAdapter.pause();
+        }, { expectsSeek: false, timeoutMs: 600 });
+      }
       Logger.log('[FilmSync] Video buffering/seeking durumunda, eşitleme sıraya alınıyor.');
       pendingState = state;
       let playableTimer = null;
@@ -1595,21 +1727,13 @@ function applyRemoteState(state) {
       return;
     }
 
-    const now = getEstimatedServerTime();
-    const timeDiff = state.isPlaying ? Math.max(0, (now - (state.lastUpdated || now)) / 1000) : 0;
-    const targetTime = state.currentTime + timeDiff;
-    const drift = Math.abs(videoElement.currentTime - targetTime);
-
-    const needsPlay = state.isPlaying && videoElement.paused;
-    const needsPause = !state.isPlaying && !videoElement.paused;
-
     // 1. AÇIK BİR KULLANICI SEEK'İ (action === 'seek')
     if (state.action === 'seek') {
       executeProgrammaticSync(targetTime, () => {
         PlayerAdapter.seek(targetTime);
         if (state.isPlaying && videoElement.paused) PlayerAdapter.play();
-        else if (!state.isPlaying && !videoElement.paused) PlayerAdapter.pause();
-      });
+        else if (!state.isPlaying) PlayerAdapter.pause();
+      }, { expectsSeek: true });
       return;
     }
 
@@ -1619,11 +1743,11 @@ function applyRemoteState(state) {
         executeProgrammaticSync(targetTime, () => {
           PlayerAdapter.seek(targetTime);
           PlayerAdapter.play();
-        });
+        }, { expectsSeek: true });
       } else {
-        isSyncing = true;
-        PlayerAdapter.play();
-        setTimeout(() => { isSyncing = false; }, 800);
+        executeProgrammaticSync(targetTime, () => {
+          PlayerAdapter.play();
+        }, { expectsSeek: false, timeoutMs: 650 });
       }
       return;
     }
@@ -1634,11 +1758,11 @@ function applyRemoteState(state) {
         executeProgrammaticSync(state.currentTime, () => {
           PlayerAdapter.seek(state.currentTime);
           PlayerAdapter.pause();
-        });
+        }, { expectsSeek: true });
       } else {
-        isSyncing = true;
-        PlayerAdapter.pause();
-        setTimeout(() => { isSyncing = false; }, 800);
+        executeProgrammaticSync(state.currentTime, () => {
+          PlayerAdapter.pause();
+        }, { expectsSeek: false, timeoutMs: 650 });
       }
       return;
     }
@@ -1649,7 +1773,7 @@ function applyRemoteState(state) {
         Logger.log(`[FilmSync] Büyük sapma (${drift.toFixed(1)}s), hard seek ile yetişiliyor.`);
         executeProgrammaticSync(targetTime, () => {
           PlayerAdapter.seek(targetTime);
-        });
+        }, { expectsSeek: true });
         return;
       }
 
@@ -1681,7 +1805,7 @@ function applyRemoteState(state) {
       if (drift > 0.8) {
         executeProgrammaticSync(state.currentTime, () => {
           PlayerAdapter.seek(state.currentTime);
-        });
+        }, { expectsSeek: true });
       }
     }
   });
@@ -1717,8 +1841,14 @@ function executeForceSync() {
         return;
       }
 
-      // Oda sahibi isek ve video zaten ilerlemişse (> 5s) yerel konumu koru;
-      // Ancak TR Dublaj / TR Altyazı kaynak değişimi nedeniyle yeni iframe 0. saniyeden başladıysa ve odada > 5s süre varsa odaya senkronize ol!
+      // Oda sahibi isek ve video zaten ilerlemişse (> 1s) yerel konumu koru;
+      // Ancak oda başlangıç durumu 0s/duraklatılmışsa mevcut süreyi odaya yayınla ki arkadaşlar doğru dakikaya senkronize olsun.
+      if (userId === hostId && videoElement.currentTime > 1 && state.currentTime === 0 && !state.isPlaying) {
+        Logger.log('[FilmSync] Host mevcut video konumuyla odayı güncelliyor.');
+        isFirstSync = false;
+        sendMediaEvent(!videoElement.paused, videoElement.currentTime, 'sync');
+        return;
+      }
       if (userId === hostId && videoElement.currentTime > 5 && (!state.currentTime || Math.abs(videoElement.currentTime - state.currentTime) < 10)) {
         Logger.log('[FilmSync] Host için forceSync atlandı, yerel oynatma konumu korunuyor.');
         isFirstSync = false;
@@ -1803,10 +1933,20 @@ function sendMediaEvent(isPlaying, currentTime, action = 'event') {
   // Sadece host kontrolü aktifse ve ben host değilsem engelle
   if (hostOnly && userId !== hostId) {
     Logger.log('[FilmSync] Medya kontrolü engellendi: Sadece oda sahibi kontrol edebilir.');
+    const now = Date.now();
+    if (now - lastHostOnlyToastTimestamp > 4000) {
+      lastHostOnlyToastTimestamp = now;
+      showNotificationToast('Film Partisi', 'Kontrol sadece oda sahibinde 🔒');
+    }
     // Misafir yetkisiz işlem yaptığında videoyu oda durumuna geri döndür
     if (lastKnownState) {
       setTimeout(() => applyRemoteState(lastKnownState), 200);
     }
+    return;
+  }
+
+  if (isYouTubeAdActive()) {
+    Logger.log('[FilmSync] YouTube reklamı oynuyor, medya olayı gönderilmesi engellendi.');
     return;
   }
 
@@ -1835,9 +1975,21 @@ function sendMediaEvent(isPlaying, currentTime, action = 'event') {
   }
   isFirstSync = false;
 
-  if (PlayerAdapter.isNetflix() && !isPlatformPlayerReady) {
+  if (PlayerAdapter.isNetflix() && !isPlatformPlayerReady && (!activeVideo || activeVideo.readyState < 2)) {
+    window.postMessage({ source: 'filmsync-content', action: 'ping-player' }, '*');
     return;
   }
+
+  markLocalUserAction(action);
+  lastKnownState = {
+    ...(lastKnownState || {}),
+    action,
+    isPlaying,
+    currentTime,
+    senderId: userId,
+    lastUpdated: getEstimatedServerTime()
+  };
+  lastAppliedStateSignature = '';
 
   const updatePayload = {
     action,
@@ -1950,9 +2102,17 @@ function startVideoTracking() {
       }
     }
 
-    // Eğer videoElement zaten bulunduysa ve DOM içinde hala aktif/geçerliyse, her saniye tüm DOM/ShadowDOM ağacını yeniden tarama! (M4 CPU Optimizasyonu)
+    // Eğer videoElement görünmez/0x0 önizleme videosuna takıldıysa veya sayfada birden fazla <video> varsa daha iyi ana videoyu yeniden seç
     let bestVideo = null;
-    if (videoElement && videoElement.isConnected && (videoElement.readyState >= 1 || videoElement.src || videoElement.currentSrc)) {
+    let isCurrentVideoVisible = false;
+    if (videoElement && videoElement.isConnected) {
+      try {
+        const r = videoElement.getBoundingClientRect();
+        isCurrentVideoVisible = (r.width >= 100 && r.height >= 100);
+      } catch (e) {}
+    }
+    const multiVideoCount = document.querySelectorAll ? document.querySelectorAll('video').length : 0;
+    if (videoElement && videoElement.isConnected && isCurrentVideoVisible && multiVideoCount <= 1 && (videoElement.readyState >= 1 || videoElement.src || videoElement.currentSrc)) {
       bestVideo = videoElement;
     } else {
       bestVideo = findBestVideoElement();
@@ -1983,14 +2143,8 @@ function startVideoTracking() {
       return;
     }
 
-    if (bestVideo && bestVideo !== videoElement) {
-      removeVideoListeners();
-      videoElement = bestVideo;
-      lastTrustedMuted = videoElement.muted;
-      lastTrustedVolume = videoElement.volume;
-      lastTrackedVideoTime = typeof videoElement.currentTime === 'number' ? videoElement.currentTime : -1;
-      lastTrackedVideoTimestamp = Date.now();
-      setupVideoListeners();
+    if (bestVideo && (bestVideo !== videoElement || !listenersAttachedToCurrentVideo)) {
+      attachVideoElement(bestVideo);
       
       Logger.log('[FilmSync] Yeni video elementi tespit edildi.');
 
@@ -2033,10 +2187,27 @@ function startDriftCorrection() {
   driftCorrectionInterval = setInterval(() => {
     if (!db || !roomId || !videoElement || isSyncing || isProgrammaticSeeking) return;
     if (videoElement.readyState < 3 || videoElement.seeking) return;
+    if (isYouTubeAdActive()) return;
 
-    // Oda sahibi (veya serbest modda aktif oynatıcı) durumu periyodik günceller
-    if (userId === hostId) {
-      if (!videoElement.paused) {
+    const nowMs = Date.now();
+    const localActionAge = nowMs - lastLocalUserActionTimestamp;
+    if (localActionAge < 4000) return;
+
+    const isDesignatedHeartbeatSender = hostOnly
+      ? (userId === hostId)
+      : ((lastKnownState && lastKnownState.senderId) ? (lastKnownState.senderId === userId) : (userId === hostId));
+
+    // Oda duraklatılmışken veya uzaktan pause gelmişken ASLA isPlaying: true heartbeat ile ezip geri başlatma!
+    if (lastKnownState && lastKnownState.isPlaying === false) {
+      if (!videoElement.paused && lastKnownState.senderId !== userId) {
+        applyRemoteState(lastKnownState);
+      }
+      return;
+    }
+
+    // Yalnızca yetkili aktif kontrolcü, video oynatılıyorken ve son 4s içinde uzak komut gelmediyse heartbeat atar
+    if (isDesignatedHeartbeatSender) {
+      if (!videoElement.paused && (nowMs - lastRemoteStateReceivedAt > 4000)) {
         db.ref(`rooms/${roomId}/lastState`).update({
           action: 'heartbeat',
           isPlaying: true,
@@ -2048,8 +2219,7 @@ function startDriftCorrection() {
       return;
     }
 
-    // Oda üyesi isek (host değilsek), mevcut oynatıcı durumunu lastKnownState ile karşılaştır.
-    // Toleransı (threshold) ağ gecikmesine göre dinamik olarak hesapla.
+    // Oda üyesi isek (heartbeat sorumlusu değilsek), mevcut oynatıcı durumunu lastKnownState ile karşılaştır.
     if (lastKnownState && lastKnownState.isPlaying) {
       const now = getEstimatedServerTime();
       const timeDiff = Math.max(0, (now - (lastKnownState.lastUpdated || now)) / 1000);
@@ -2057,23 +2227,35 @@ function startDriftCorrection() {
       const drift = Math.abs(videoElement.currentTime - targetTime);
 
       const networkLatency = typeof navigator !== 'undefined' && navigator.connection && navigator.connection.rtt ? navigator.connection.rtt / 1000 : 0.5;
-      const dynamicThreshold = Math.max(1.5, Math.min(4.0, 2.5 + networkLatency)); // Default was approx 2.5s conceptually, now dynamic
+      const dynamicThreshold = Math.max(1.5, Math.min(4.0, 2.5 + networkLatency));
 
-      if (drift > dynamicThreshold) {
+      if (drift > dynamicThreshold || videoElement.paused) {
         console.log(`[FilmSync] Auto-Sync tetiklendi, sapma: ${drift.toFixed(1)}s, eşik: ${dynamicThreshold.toFixed(1)}s`);
-        forceSync();
-      } else if (lastKnownState.isPlaying && videoElement.paused) {
-        // Play state mismatch
-        forceSync();
+        applyRemoteState(lastKnownState);
       }
     } else if (lastKnownState && !lastKnownState.isPlaying && !videoElement.paused) {
-       forceSync();
+      applyRemoteState(lastKnownState);
     }
   }, 5000);
 }
 
+function attachVideoElement(newVideo) {
+  if (!newVideo) return;
+  if (videoElement && videoElement !== newVideo) {
+    removeVideoListeners();
+  }
+  videoElement = newVideo;
+  lastTrustedMuted = videoElement.muted;
+  lastTrustedVolume = videoElement.volume;
+  lastTrackedVideoTime = typeof videoElement.currentTime === 'number' ? videoElement.currentTime : -1;
+  lastTrackedVideoTimestamp = Date.now();
+  setupVideoListeners();
+}
+
 function setupVideoListeners() {
   if (!videoElement) return;
+  removeVideoListeners();
+  listenersAttachedToCurrentVideo = true;
   videoElement.addEventListener('play', handlePlayEvent);
   videoElement.addEventListener('pause', handlePauseEvent);
   videoElement.addEventListener('seeking', handleSeekingEvent);
@@ -2085,6 +2267,7 @@ function setupVideoListeners() {
 }
 
 function removeVideoListeners() {
+  listenersAttachedToCurrentVideo = false;
   if (!videoElement) return;
   videoElement.removeEventListener('play', handlePlayEvent);
   videoElement.removeEventListener('pause', handlePauseEvent);
@@ -2129,21 +2312,34 @@ function scheduleUserSeekEvent(targetSeconds, delayMs = 220) {
 
 function handleSeekingEvent() {
   if (!videoElement) return;
-  const timeSinceProgrammatic = Date.now() - lastProgrammaticSeekTimestamp;
-  const isCloseToTarget = Math.abs(videoElement.currentTime - lastProgrammaticSeekTime) < 1.8;
-  if (isSyncing || isProgrammaticSeeking || (timeSinceProgrammatic < 1600 && isCloseToTarget)) {
+  const now = Date.now();
+  const timeSinceProgrammatic = now - lastProgrammaticSeekTimestamp;
+  const diffFromTarget = Math.abs(videoElement.currentTime - lastProgrammaticSeekTime);
+  const isCloseToTarget = diffFromTarget < 1.8;
+  const isUserOverrideSeek = (isSyncing || isProgrammaticSeeking) && diffFromTarget >= 2.0 && ((now - lastUserPlayerInteractionTs < 1200) || timeSinceProgrammatic > 400);
+  if (isUserOverrideSeek) {
+    finishProgrammaticSync();
+  } else if (isSyncing || isProgrammaticSeeking || (timeSinceProgrammatic < 1600 && isCloseToTarget)) {
     return;
   }
-  lastSeekActivityTimestamp = Date.now();
+  lastSeekActivityTimestamp = now;
   scheduleUserSeekEvent(videoElement.currentTime, 300);
 }
 
 function handlePlayEvent(e) {
+  if (pendingPauseVerifyTimer) {
+    clearTimeout(pendingPauseVerifyTimer);
+    pendingPauseVerifyTimer = null;
+  }
   if (isReloadPauseGuardActive && Date.now() < reloadPauseGuardUntil) {
     Logger.log('[FilmSync] Sayfa yenileme sonrası otomatik oynatma (autoplay); engellendi, film duraklatıldı.');
     isReloadPauseGuardActive = false;
     PlayerAdapter.pause();
     return;
+  }
+  const now = Date.now();
+  if ((isSyncing || isProgrammaticSeeking) && (now - lastUserPlayerInteractionTs < 600) && (now - lastProgrammaticSeekTimestamp > 350)) {
+    finishProgrammaticSync();
   }
   if (isSyncing || isProgrammaticSeeking) return;
   if (videoElement && videoElement.seeking) return;
@@ -2153,31 +2349,49 @@ function handlePlayEvent(e) {
 }
 
 function handlePauseEvent(e) {
+  const now = Date.now();
+  if ((isSyncing || isProgrammaticSeeking) && (now - lastUserPlayerInteractionTs < 600) && (now - lastProgrammaticSeekTimestamp > 350)) {
+    finishProgrammaticSync();
+  }
   if (isSyncing || isProgrammaticSeeking) return;
-  if (videoElement && videoElement.seeking) return;
-  if (Date.now() - lastSeekActivityTimestamp < 800) return;
+  if ((videoElement && videoElement.seeking) || (now - lastSeekActivityTimestamp < 800)) {
+    if (pendingPauseVerifyTimer) clearTimeout(pendingPauseVerifyTimer);
+    pendingPauseVerifyTimer = setTimeout(() => {
+      pendingPauseVerifyTimer = null;
+      if (videoElement && videoElement.paused && !videoElement.seeking && !isSyncing && !isProgrammaticSeeking) {
+        sendMediaEvent(false, videoElement.currentTime, 'pause');
+      }
+    }, 350);
+    return;
+  }
 
   sendMediaEvent(false, videoElement.currentTime, 'pause');
 }
 
 function handleSeekEvent(e) {
   if (!videoElement) return;
-  const timeSinceProgrammatic = Date.now() - lastProgrammaticSeekTimestamp;
-  const isCloseToTarget = Math.abs(videoElement.currentTime - lastProgrammaticSeekTime) < 1.8;
+  const now = Date.now();
+  const timeSinceProgrammatic = now - lastProgrammaticSeekTimestamp;
+  const diffFromTarget = Math.abs(videoElement.currentTime - lastProgrammaticSeekTime);
+  const isCloseToTarget = diffFromTarget < 1.8;
+  const isUserOverrideSeek = (isSyncing || isProgrammaticSeeking) && diffFromTarget >= 2.0 && ((now - lastUserPlayerInteractionTs < 1200) || timeSinceProgrammatic > 400);
 
-  if (isSyncing || isProgrammaticSeeking || (timeSinceProgrammatic < 1600 && isCloseToTarget)) {
+  if (!isUserOverrideSeek && (isSyncing || isProgrammaticSeeking || (timeSinceProgrammatic < 1600 && isCloseToTarget))) {
     Logger.log('[FilmSync] Programatik seek olayı yutuldu, döngü engellendi.');
     lastTrackedVideoTime = videoElement.currentTime;
-    lastTrackedVideoTimestamp = Date.now();
+    lastTrackedVideoTimestamp = now;
     if (isProgrammaticSeeking) {
       setTimeout(() => {
         finishProgrammaticSync();
-      }, 600);
+      }, 200);
     }
     return;
   }
 
-  lastSeekActivityTimestamp = Date.now();
+  if (isUserOverrideSeek) {
+    finishProgrammaticSync();
+  }
+  lastSeekActivityTimestamp = now;
   scheduleUserSeekEvent(videoElement.currentTime, 180);
 }
 
@@ -3813,8 +4027,14 @@ function handleGlobalKeySuppression(e) {
   const activeEl = document.activeElement;
   const isMsgInput = activeEl && (activeEl === messageInput || activeEl.id === 'filmsyncMsgInput');
   const isChatOpen = !!(chatPanel && chatPanel.classList.contains('active'));
+  const isSpace = (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space');
+  const isArrow = (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown');
+  if (isArrow && (!messageInput || !messageInput.value || messageInput.value.trim().length === 0)) {
+    return;
+  }
   const isSingleChar = (e.key && e.key.length === 1 && e.key !== ' ');
-  if (isMsgInput || isChatOpen || isChatOpenInTop || isSingleChar) {
+  const isRecentHandledSpace = isSpace && (Date.now() - lastHandledSpaceTimestamp < 650);
+  if (isMsgInput || isChatOpen || isChatOpenInTop || isSingleChar || isRecentHandledSpace) {
     lastBlockedKeyTimestamp = Date.now();
     e.stopPropagation();
     e.stopImmediatePropagation();
@@ -4238,9 +4458,17 @@ function handleGlobalEnterKey(e) {
   const isSpace = (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space');
   if (isSpace) {
     e._filmsyncHandled = true;
+    lastHandledSpaceTimestamp = Date.now();
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    if (activeEl && !isInFilmsyncUI && typeof activeEl.blur === 'function') {
+      const tag = (activeEl.tagName || '').toUpperCase();
+      const role = activeEl.getAttribute ? activeEl.getAttribute('role') : '';
+      if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && (activeEl.type || '').toLowerCase() === 'range')) {
+        activeEl.blur();
+      }
+    }
     toggleVideoPlayPause();
     return;
   }

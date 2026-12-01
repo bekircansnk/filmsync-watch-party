@@ -1,10 +1,10 @@
 {
-  "version": "1.5.1",
-  "releasedAt": "2026-12-01T18:50:40.602Z",
+  "version": "1.5.2",
+  "releasedAt": "2026-12-01T19:08:46.983Z",
   "zipUrl": "https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip",
   "portalUrl": "https://bekircansnk.github.io/filmsync-watch-party/",
   "macInstallerUrl": "https://bekircansnk.github.io/filmsync-watch-party/kurulum-mac.command",
   "winInstallerUrl": "https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat",
-  "sha256": "57a2ba5565432683af68c356c1a659127b8e9155abcce4bc7f4221883732d296",
-  "notes": "İndirilenler/extension klasörüne yerinde otomatik güncelleme, yedekli sürüm kontrolü ve tek tık yenileme."
+  "sha256": "ee914dd7afc4d1ae65d22b7df2a1b8db12d5be5b8fc4b4a5771fd4ec6596312f",
+  "notes": "YouTube, Netflix ve Prime Video oynatıcı kontrolleri, Spacebar tek-tetik zırhı ve çoklu kullanıcı eşzamanlı kontrol onarımı."
 }

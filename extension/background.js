@@ -143,6 +143,8 @@ function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = nu
     selectedAvatar: roomPayload && roomPayload.selectedAvatar ? roomPayload.selectedAvatar : undefined
   };
 
+  const shouldForceSync = roomPayload ? (roomPayload.forceSync !== false) : true;
+
   // Önce doğrudan ana pencereyi (frameId: 0) yokla; yan reklam/about:blank iframelerinin sahte yanıt dönmesini engelle!
   chrome.tabs.sendMessage(tabId, { type: 'ping-content' }, { frameId: 0 }, (resp) => {
     const needsInject = Boolean(chrome.runtime.lastError || !resp || !resp.alive);
@@ -165,23 +167,36 @@ function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = nu
           chrome.tabs.sendMessage(tabId, syncMsg, () => {
             if (chrome.runtime.lastError) {}
           });
-          chrome.tabs.sendMessage(tabId, { type: 'force-sync', forceOpenChat: syncMsg.forceOpenChat }, () => {
-            if (chrome.runtime.lastError) {}
-            if (callback) callback();
-          });
+          if (shouldForceSync) {
+            chrome.tabs.sendMessage(tabId, { type: 'force-sync', forceOpenChat: syncMsg.forceOpenChat }, () => {
+              if (chrome.runtime.lastError) {}
+              if (callback) callback();
+            });
+          } else if (callback) {
+            callback();
+          }
         }, 120);
       });
     } else {
+      const alreadyAliveInRoom = Boolean(!needsInject && resp && resp.alive && resp.roomId && syncMsg.roomId && resp.roomId === syncMsg.roomId && resp.hasUI);
+      if (alreadyAliveInRoom && !shouldForceSync) {
+        if (callback) callback();
+        return;
+      }
       chrome.tabs.sendMessage(tabId, syncMsg, { frameId: 0 }, () => {
         if (chrome.runtime.lastError) {}
       });
       chrome.tabs.sendMessage(tabId, syncMsg, () => {
         if (chrome.runtime.lastError) {}
       });
-      chrome.tabs.sendMessage(tabId, { type: 'force-sync', forceOpenChat: syncMsg.forceOpenChat }, () => {
-        if (chrome.runtime.lastError) {}
-        if (callback) callback();
-      });
+      if (shouldForceSync) {
+        chrome.tabs.sendMessage(tabId, { type: 'force-sync', forceOpenChat: syncMsg.forceOpenChat }, () => {
+          if (chrome.runtime.lastError) {}
+          if (callback) callback();
+        });
+      } else if (callback) {
+        callback();
+      }
     }
   });
 }
@@ -637,7 +652,7 @@ function isMovieWatchUrl(url) {
   }
 
   // Amazon Prime Video
-  if (u.includes('primevideo.com')) {
+  if (u.includes('primevideo.com') || u.includes('amazon.')) {
     return u.includes('/detail') || u.includes('/watch') || u.includes('/gp/video') || u.includes('/region/');
   }
 
@@ -700,6 +715,13 @@ function normalizeMovieUrl(url) {
     if (parsed.hostname.includes('disneyplus.com') && disneyMatch) {
       return `https://www.disneyplus.com/video/${disneyMatch[1]}`;
     }
+    // Prime Video / Amazon: ASIN tabanlı kanonik URL
+    if (parsed.hostname.includes('primevideo.com') || parsed.hostname.includes('amazon.')) {
+      const primeAsinMatch = parsed.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || parsed.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      if (primeAsinMatch) {
+        return `${parsed.origin}/detail/${primeAsinMatch[1].toUpperCase()}`;
+      }
+    }
     // Genel video siteleri: query ve hash'i kırp, trailing slash temizle
     return `${parsed.origin}${parsed.pathname}`.replace(/\/$/, '');
   } catch (e) {
@@ -714,10 +736,17 @@ function areUrlsSameMovie(url1, url2) {
   const n1 = normalizeMovieUrl(url1);
   const n2 = normalizeMovieUrl(url2);
   if (n1 && n2 && n1 === n2) return true;
-  // Dizipal numara değişse bile (örn. dizipal1590.com vs dizipal1591.com) aynı dizi/bölüm yolunu eşleştir
+  // Prime Video / Amazon bölgesel URL veya Dizipal numara değişse bile aynı film/bölüm yolunu eşleştir
   try {
     const p1 = new URL(url1);
     const p2 = new URL(url2);
+    const isPrime1 = p1.hostname.includes('primevideo.com') || p1.hostname.includes('amazon.');
+    const isPrime2 = p2.hostname.includes('primevideo.com') || p2.hostname.includes('amazon.');
+    if (isPrime1 && isPrime2) {
+      const asin1 = p1.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || p1.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      const asin2 = p2.pathname.match(/\/(?:gp\/video\/)?detail\/([A-Z0-9]{8,})/i) || p2.pathname.match(/\/dp\/([A-Z0-9]{8,})/i);
+      if (asin1 && asin2 && asin1[1].toUpperCase() === asin2[1].toUpperCase()) return true;
+    }
     if (/dizipal\d*\./i.test(p1.hostname) && /dizipal\d*\./i.test(p2.hostname)) {
       const path1 = p1.pathname.replace(/\/$/, '');
       const path2 = p2.pathname.replace(/\/$/, '');
@@ -832,6 +861,7 @@ if (chrome.tabs && chrome.tabs.onActivated) {
           if (tab.url.startsWith('http://') || tab.url.startsWith('https://')) {
             ensureTabHasContentScriptAndUI(activeInfo.tabId, {
               forceOpenChat: false,
+              forceSync: false,
               roomId: res.roomId,
               username: res.username,
               userId: res.userId,

@@ -1,6 +1,6 @@
 {
   "name": "filmsync-watch-party",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Film Partisi (FilmSync) — Senkronize Video İzleme & Sohbet Ekosistemi",
   "main": "server.js",
   "scripts": {

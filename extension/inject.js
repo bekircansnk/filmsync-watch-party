@@ -69,6 +69,16 @@
     return false;
   }
 
+  function shouldBlockNativeSpaceForFilmSync(e) {
+    if (!e || !isRoomActiveInPage()) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    const activeEl = document.activeElement;
+    if (isExternalTextInput(activeEl)) return false;
+    const isChatOpen = document.documentElement.getAttribute('data-filmsync-chat-open') === 'true';
+    if (isChatOpen) return false;
+    return (e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space');
+  }
+
   function shouldInterceptForFilmSyncChat(e) {
     if (!e || !isRoomActiveInPage()) return false;
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -95,7 +105,7 @@
     EventTarget.prototype.addEventListener = function(type, listener, options) {
       if ((type === 'keydown' || type === 'keyup' || type === 'keypress') && typeof listener === 'function' && !listener.__filmsyncWrapped) {
         const wrappedListener = function(e) {
-          if (shouldInterceptForFilmSyncChat(e)) {
+          if (shouldInterceptForFilmSyncChat(e) || shouldBlockNativeSpaceForFilmSync(e)) {
             const targetEl = e && e.target;
             const isInsideFilmSync = targetEl && (targetEl.id === 'filmsyncMsgInput' || (targetEl.closest && targetEl.closest('#filmsync-root')));
             if (!isInsideFilmSync) {
@@ -112,10 +122,16 @@
   } catch (e) {}
 
   function interceptMainWorldKey(e) {
-    if (!shouldInterceptForFilmSyncChat(e)) return;
+    const blockSpaceOnly = shouldBlockNativeSpaceForFilmSync(e);
+    if (!shouldInterceptForFilmSyncChat(e) && !blockSpaceOnly) return;
     const targetEl = e && e.target;
     const isInsideFilmSync = targetEl && (targetEl.id === 'filmsyncMsgInput' || (targetEl.closest && targetEl.closest('#filmsync-root')));
     if (isInsideFilmSync) return;
+
+    if (blockSpaceOnly) {
+      e.stopPropagation();
+      return;
+    }
 
     if (e.type === 'keydown') {
       try {
@@ -150,21 +166,16 @@
         if (videoPlayer) {
           const sessionIds = videoPlayer.getAllPlayerSessionIds();
           if (sessionIds && sessionIds.length > 0) {
-            // watch- ile başlayan veya watch içeren en güncel aktif oturum ID'sini bul (yeni bölümlerde geriye doğru tara)
-            let watchSessionId = null;
-            for (let i = sessionIds.length - 1; i >= 0; i--) {
-              if (sessionIds[i] && (sessionIds[i].includes('watch') || sessionIds[i].indexOf('watch-') === 0)) {
-                watchSessionId = sessionIds[i];
-                break;
+            const watchSessions = sessionIds.filter(id => id && (id.includes('watch') || id.indexOf('watch-') === 0));
+            const candidates = watchSessions.length > 0 ? watchSessions.slice().reverse() : sessionIds.slice().reverse();
+            for (const sId of candidates) {
+              const vp = videoPlayer.getVideoPlayerBySessionId(sId);
+              if (vp && ((typeof vp.getDuration === 'function' && vp.getDuration() > 0) || (typeof vp.isReady === 'function' && vp.isReady()))) {
+                return vp;
               }
             }
-            if (!watchSessionId) {
-              watchSessionId = sessionIds[sessionIds.length - 1];
-            }
-            let activeVideoPlayer = videoPlayer.getVideoPlayerBySessionId(watchSessionId);
-            if (!activeVideoPlayer && sessionIds.length > 0) {
-              activeVideoPlayer = videoPlayer.getVideoPlayerBySessionId(sessionIds[sessionIds.length - 1]);
-            }
+            const fallbackId = candidates[0] || sessionIds[sessionIds.length - 1];
+            const activeVideoPlayer = videoPlayer.getVideoPlayerBySessionId(fallbackId);
             if (activeVideoPlayer) return activeVideoPlayer;
           }
         }
@@ -285,6 +296,145 @@
     }
   }
 
+  function isYouTubeAdPlaying(player) {
+    try {
+      if (player && player.classList && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
+        return true;
+      }
+      return Boolean(document.querySelector('#movie_player.ad-showing, #movie_player.ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout'));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function executeYouTubeCommand(action, value) {
+    const player = getYouTubePlayer();
+    const vid = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    if (isYouTubeAdPlaying(player) && action === 'seek') {
+      window.postMessage({ source: 'filmsync-inject', action: 'command-executed', platform: 'youtube', command: action, skipped: true }, '*');
+      return;
+    }
+    try {
+      if (action === 'play') {
+        if (player && typeof player.playVideo === 'function') player.playVideo();
+        else if (vid && vid.paused) vid.play().catch(() => {});
+      } else if (action === 'pause') {
+        if (player && typeof player.pauseVideo === 'function') player.pauseVideo();
+        else if (vid && !vid.paused) vid.pause();
+      } else if (action === 'seek' && typeof value === 'number') {
+        if (player && typeof player.seekTo === 'function') player.seekTo(value, true);
+        else if (vid) vid.currentTime = value;
+      }
+      window.postMessage({ source: 'filmsync-inject', action: 'command-executed', platform: 'youtube', command: action, skipped: false }, '*');
+    } catch (err) {
+      console.error('[FilmSync Inject] YouTube player komut hatası:', err);
+    }
+  }
+
+  // --- 🎬 AMAZON PRIME VIDEO OYNATICI API'Sİ (REACT FIBER + VIDEO FALLBACK) ---
+  function getPrimePlayerRoot() {
+    return document.querySelector('.dv-player-fullscreen, .webPlayerSDKContainer, #dv-web-player, .atvwebplayersdk-overlays-container, [data-testid="web-player"]') || document.body;
+  }
+
+  function getPrimeVisibleVideo() {
+    const root = getPrimePlayerRoot();
+    const videos = Array.from((root || document).querySelectorAll('video'));
+    if (videos.length === 0 && root !== document.body) {
+      videos.push(...Array.from(document.querySelectorAll('video')));
+    }
+    let best = null;
+    let bestScore = -1;
+    for (const v of videos) {
+      let score = 0;
+      try {
+        const rect = v.getBoundingClientRect();
+        if (rect.width >= 100 && rect.height >= 100) score += 200;
+        if (v.readyState > 0) score += 100 + v.readyState * 10;
+        if (v.src || v.currentSrc) score += 50;
+      } catch (e) {}
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function findPrimeReactContext(predicate) {
+    try {
+      const root = getPrimePlayerRoot();
+      if (!root) return null;
+      const priorityEls = Array.from(root.querySelectorAll('.atvwebplayersdk-seekbar-container, .atvwebplayersdk-playpause-button, .atvwebplayersdk-bottompanel-container, .atvwebplayersdk-overlays-container, [class*="atvwebplayersdk"]'));
+      const generalEls = priorityEls.length > 0 ? priorityEls : Array.from(root.querySelectorAll('*')).slice(0, 250);
+      const candidates = [root, ...generalEls.slice(0, 250)];
+      for (const el of candidates) {
+        if (!el) continue;
+        const keys = Object.keys(el);
+        const fiberKey = keys.find(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
+        if (!fiberKey) continue;
+        let node = el[fiberKey];
+        let depth = 0;
+        while (node && depth < 25) {
+          const res = predicate(node);
+          if (res) return res;
+          node = node.return;
+          depth++;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function executePrimeCommand(action, value) {
+    const vid = getPrimeVisibleVideo();
+    let handled = false;
+    try {
+      if (action === 'seek' && typeof value === 'number') {
+        const targetMs = Math.max(0, Math.round(value * 1000));
+        const seekBar = findPrimeReactContext((node) => {
+          const sb = node?.stateNode?.props?.context?.seekBar || node?.stateNode?.context?.seekBar;
+          return (sb && typeof sb.seekToPosition === 'function') ? sb : null;
+        });
+        if (seekBar) {
+          seekBar.seekToPosition(targetMs);
+          handled = true;
+        } else if (vid) {
+          vid.currentTime = value;
+          handled = true;
+        }
+      } else if (action === 'play' || action === 'pause') {
+        if (vid && ((action === 'play' && !vid.paused) || (action === 'pause' && vid.paused))) {
+          handled = true;
+        } else {
+          const playPauseCtx = findPrimeReactContext((node) => {
+            const sn = node?.stateNode;
+            if (!sn) return null;
+            if (typeof sn.handlePlayPause === 'function') return { fn: sn.handlePlayPause, ctx: sn };
+            if (typeof sn.onPlayPauseInteraction === 'function') return { fn: sn.onPlayPauseInteraction, ctx: sn };
+            return null;
+          });
+          if (playPauseCtx) {
+            playPauseCtx.fn.call(playPauseCtx.ctx, { preventDefault: () => {}, stopPropagation: () => {} });
+            handled = true;
+          } else if (vid) {
+            if (action === 'play') vid.play().catch(() => {});
+            else vid.pause();
+            handled = true;
+          } else {
+            const btn = document.querySelector('.atvwebplayersdk-playpause-button');
+            if (btn && typeof btn.click === 'function') {
+              btn.click();
+              handled = true;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[FilmSync Inject] Prime Video komut hatası:', err);
+    }
+    window.postMessage({ source: 'filmsync-inject', action: 'command-executed', platform: 'prime', command: action, skipped: !handled }, '*');
+  }
+
   // --- 🌐 GENEL OYNAYICI (JWPLAYER / VIDEOJS / PLYR / HTML5) YARDIMCISI ---
   function executeUniversalPlayerCommand(action, value) {
     try {
@@ -366,7 +516,7 @@
     }
     if (typeof player.getBusy === 'function') {
       const busy = player.getBusy();
-      if (busy !== null && busy !== false) {
+      if (busy !== null && busy !== undefined && busy !== false && busy !== 0 && busy !== '') {
         return false;
       }
     }
@@ -380,15 +530,55 @@
     return true;
   }
 
-  // Netflix Hazır Olma Takibi ve Sağlam Komut Kuyruğu (DOM Fallback İptali)
+  // Netflix Hazır Olma Takibi ve Sağlam Komut Kuyruğu
   const netflixCommandQueue = [];
   let isProcessingQueue = false;
   let netflixBusyRetryTimer = null;
   let netflixReadyNotified = false;
+  let lastNetflixWatchPath = window.location.pathname;
   let lastExecutedAction = null;
   let lastActionTimestamp = 0;
 
+  function resetNetflixStateIfPathChanged() {
+    if (window.location.pathname !== lastNetflixWatchPath) {
+      lastNetflixWatchPath = window.location.pathname;
+      netflixReadyNotified = false;
+      netflixCommandQueue.length = 0;
+      hasSkippedSupplemental = false;
+    }
+  }
+
+  function executeNetflixFallbackPlayPause(action) {
+    try {
+      const vids = Array.from(document.querySelectorAll('video'));
+      const vid = vids.find(v => v.readyState > 0) || vids[0];
+      if (action === 'play') {
+        const playBtn = document.querySelector('button[data-uia="control-play-pause-play"]');
+        if (playBtn && typeof playBtn.click === 'function') {
+          playBtn.click();
+          return true;
+        }
+        if (vid && vid.paused) {
+          vid.play().catch(() => {});
+          return true;
+        }
+      } else if (action === 'pause') {
+        const pauseBtn = document.querySelector('button[data-uia="control-play-pause-pause"]');
+        if (pauseBtn && typeof pauseBtn.click === 'function') {
+          pauseBtn.click();
+          return true;
+        }
+        if (vid && !vid.paused) {
+          vid.pause();
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function notifyNetflixReadyIfAvailable(forceResend = false) {
+    resetNetflixStateIfPathChanged();
     if (!window.location.pathname.includes('/watch')) return false;
     checkSkipSupplemental();
     const player = getNetflixPlayer();
@@ -401,11 +591,15 @@
       processNetflixCommandQueue();
       return true;
     }
+    if (forceResend) {
+      netflixReadyNotified = false;
+    }
     return false;
   }
 
   if (isNetflix) {
     setInterval(() => {
+      resetNetflixStateIfPathChanged();
       if (document.hidden || !window.location.pathname.includes('/watch')) return;
       if (!netflixReadyNotified || netflixCommandQueue.length > 0) {
         notifyNetflixReadyIfAvailable();
@@ -414,6 +608,7 @@
   }
 
   function enqueueNetflixAction(action, value) {
+    resetNetflixStateIfPathChanged();
     if (action === 'seek') {
       for (let i = netflixCommandQueue.length - 1; i >= 0; i--) {
         if (netflixCommandQueue[i].action === 'seek') {
@@ -421,19 +616,30 @@
         }
       }
     }
-    netflixCommandQueue.push({ action, value });
+    netflixCommandQueue.push({ action, value, retries: 0 });
     processNetflixCommandQueue();
   }
 
   function processNetflixCommandQueue() {
     if (isProcessingQueue || netflixCommandQueue.length === 0) return;
 
+    const head = netflixCommandQueue[0];
     const player = getNetflixPlayer();
-    if (!player) {
-      return;
-    }
-
-    if (!isNetflixPlayerReady(player)) {
+    if (!player || !isNetflixPlayerReady(player)) {
+      head.retries = (head.retries || 0) + 1;
+      if (head.retries >= 15) {
+        const dropped = netflixCommandQueue.shift();
+        let didFallback = false;
+        if (dropped && (dropped.action === 'play' || dropped.action === 'pause')) {
+          didFallback = executeNetflixFallbackPlayPause(dropped.action);
+        }
+        window.postMessage({ source: 'filmsync-inject', action: 'command-executed', platform: 'netflix', command: dropped?.action, skipped: !didFallback }, '*');
+        if (netflixCommandQueue.length > 0) {
+          if (netflixBusyRetryTimer) clearTimeout(netflixBusyRetryTimer);
+          netflixBusyRetryTimer = setTimeout(processNetflixCommandQueue, 100);
+        }
+        return;
+      }
       if (netflixBusyRetryTimer) clearTimeout(netflixBusyRetryTimer);
       netflixBusyRetryTimer = setTimeout(processNetflixCommandQueue, 150);
       return;
@@ -449,6 +655,7 @@
     isProcessingQueue = true;
     const item = netflixCommandQueue.shift();
     const { action, value } = item;
+    let skipSeek = false;
 
     try {
       if (action === 'play') {
@@ -476,10 +683,9 @@
           }
         } catch (ignoreDur) {}
 
-        let skipSeek = false;
         try {
           const currentMs = typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : -1;
-          if (currentMs >= 0 && Math.abs(currentMs - targetMs) < 1500) {
+          if (currentMs >= 0 && Math.abs(currentMs - targetMs) < 500) {
             skipSeek = true;
           }
         } catch (ignoreErr) {}
@@ -491,6 +697,7 @@
           lastActionTimestamp = Date.now();
         }
       }
+      window.postMessage({ source: 'filmsync-inject', action: 'command-executed', platform: 'netflix', command: action, skipped: !!skipSeek }, '*');
     } catch (err) {
       console.error('[FilmSync Inject] Netflix player komut hatası:', err);
     } finally {
@@ -513,7 +720,7 @@
       if (isNetflix) {
         notifyNetflixReadyIfAvailable(true);
       } else {
-        window.postMessage({ source: 'filmsync-inject', action: 'player-ready', platform: 'universal' }, '*');
+        window.postMessage({ source: 'filmsync-inject', action: 'player-ready', platform: isPrime ? 'prime' : (isYouTube ? 'youtube' : 'universal') }, '*');
       }
       return;
     }
@@ -544,22 +751,13 @@
     }
     // YouTube Kontrolleri
     else if (isYouTube) {
-      const player = getYouTubePlayer();
-      if (player) {
-        try {
-          if (action === 'play' && typeof player.playVideo === 'function') {
-            player.playVideo();
-          } else if (action === 'pause' && typeof player.pauseVideo === 'function') {
-            player.pauseVideo();
-          } else if (action === 'seek' && typeof player.seekTo === 'function') {
-            player.seekTo(value, true);
-          }
-        } catch (err) {
-          console.error('[FilmSync Inject] YouTube player komut hatası:', err);
-        }
-      }
+      executeYouTubeCommand(action, value);
     }
-    // Diğer tüm siteler (JWPlayer, Video.js, Prime Video, FullHDFilmizlesene, HDFilmCehennemi, Dizipal vb.)
+    // Amazon Prime Video Kontrolleri
+    else if (isPrime) {
+      executePrimeCommand(action, value);
+    }
+    // Diğer tüm siteler (JWPlayer, Video.js, FullHDFilmizlesene, HDFilmCehennemi, Dizipal vb.)
     else {
       executeUniversalPlayerCommand(action, value);
     }

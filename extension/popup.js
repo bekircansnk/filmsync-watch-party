@@ -242,7 +242,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCheckUpdate = document.getElementById('btnCheckUpdate');
 
   let latestUpdateInfo = null;
-  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.1';
+  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.2';
 
   function renderUpdateBanner(info) {
     const curVer = (info && info.currentVersion) || manifestVersion;
@@ -372,7 +372,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Kayıtlı bilgileri yükle
-  chrome.storage.local.get(['selectedAvatar', 'username', 'roomId', 'password', 'hostOnly', 'isPublic'], (result) => {
+  chrome.storage.local.get(['selectedAvatar', 'username', 'roomId', 'password', 'preferredHostOnly', 'isPublic'], (result) => {
     if (result.selectedAvatar) {
       selectedAvatar = result.selectedAvatar;
       avatarButtons.forEach(btn => {
@@ -384,8 +384,8 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       usernameInput.value = 'Bekir';
     }
-    if (result.hostOnly !== undefined && hostOnlySwitch) {
-      hostOnlySwitch.checked = result.hostOnly;
+    if (hostOnlySwitch) {
+      hostOnlySwitch.checked = result.preferredHostOnly === true;
     }
     if (result.isPublic !== undefined && isPublicSwitch) {
       isPublicSwitch.checked = result.isPublic;
@@ -536,6 +536,7 @@ document.addEventListener('DOMContentLoaded', () => {
           isCompleted = true;
 
           saveSettings(roomId, username, password, userId, hostOnly, isPublic, currentTab ? currentTab.id : null, userId, () => {
+            chrome.storage.local.set({ preferredHostOnly: hostOnly });
             const inviteUrl = `https://bekircansnk.github.io/filmsync-watch-party/?join=${encodeURIComponent(roomId)}&pass=`;
             copyToClipboard(inviteUrl);
             showGlobalToast('Parti kuruldu! Davet bağlantısı kopyalandı 🍿');
@@ -968,7 +969,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
       cleanupFirebaseListeners();
-      chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId'], () => {
+      chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId', 'hostOnly'], () => {
         notifyContentScript();
         updateUI();
         loadPublicRooms();
@@ -1125,7 +1126,7 @@ document.addEventListener('DOMContentLoaded', () => {
       .then(roomData => {
         if (!roomData) {
           // Önbellekte kalmış eski/silinmiş oda -> Otomatik temizle
-          chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId'], () => {
+          chrome.storage.local.remove(['roomId', 'password', 'activeTabId', 'hostId', 'hostOnly'], () => {
             cleanupFirebaseListeners();
             updateUI();
           });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Film Partisi",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Arkadaşlarınızla Netflix, YouTube, Prime Video, Dizipal, HDFilmCehennemi ve tüm platformlarda eşzamanlı film izleyin, sohbet edin.",
   "permissions": [
     "storage",
