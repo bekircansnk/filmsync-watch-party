@@ -46,6 +46,8 @@ let userListDisplay = null;
 
 let isFirebaseInitialized = false;
 let renderedMessageKeys = new Set();
+let roomMessagesMap = new Map();
+let activeListenerRoomId = null;
 let pendingState = null;
 let isFirstSync = true;
 let messagesQueue = [];
@@ -1185,7 +1187,15 @@ function isPageReloadNavigation() {
 
 // Firebase SDK Başlatma
 function initializeFirebase(config) {
-  if (isFirebaseInitialized) return;
+  if (isFirebaseInitialized && activeListenerRoomId === roomId) return;
+  if (isFirebaseInitialized && activeListenerRoomId && activeListenerRoomId !== roomId && db) {
+    ['hostId', 'hostOnly', 'lastState', 'messages', 'users', 'reactions'].forEach(p => {
+      try { db.ref(`rooms/${activeListenerRoomId}/${p}`).off(); } catch (e) {}
+    });
+    roomMessagesMap.clear();
+    renderedMessageKeys.clear();
+    messagesQueue = [];
+  }
   isFirebaseInitialized = true;
   clearStaleFirebaseCache();
 
@@ -1338,6 +1348,13 @@ function initializeFirebase(config) {
 function setupFirebaseListeners() {
   if (!db) return;
 
+  if (activeListenerRoomId && activeListenerRoomId !== roomId) {
+    ['hostId', 'hostOnly', 'lastState', 'messages', 'users', 'reactions'].forEach(p => {
+      try { db.ref(`rooms/${activeListenerRoomId}/${p}`).off(); } catch (e) {}
+    });
+  }
+  activeListenerRoomId = roomId;
+
   // Mükerrer WebSocket dinleyicilerini ve bellek/CPU sızıntısını önlemek için mevcut dinleyicileri temizle
   db.ref(`rooms/${roomId}/hostId`).off();
   db.ref(`rooms/${roomId}/hostOnly`).off();
@@ -1371,22 +1388,28 @@ function setupFirebaseListeners() {
   });
 
   // 2. Sohbet Mesajlarını Dinle
-  db.ref(`rooms/${roomId}/messages`).limitToLast(50).off();
-  db.ref(`rooms/${roomId}/messages`).limitToLast(50).on('child_added', (snapshot) => {
+  const msgQuery = db.ref(`rooms/${roomId}/messages`).limitToLast(50);
+  if (typeof msgQuery.off === 'function') msgQuery.off();
+  msgQuery.on('child_added', (snapshot) => {
     const msg = snapshot.val();
     const key = snapshot.key;
-    if (!msg || renderedMessageKeys.has(key)) return;
-    renderedMessageKeys.add(key);
+    if (!msg) return;
+    const alreadyKnown = !!(key && roomMessagesMap.has(key));
+    const normalized = upsertRoomMessage(key, msg);
+    if (!key || !renderedMessageKeys.has(key)) {
+      appendMessage(normalized);
+    }
 
-    appendMessage({ ...msg, timestamp: msg.timestamp || Date.now() });
-
-    const msgAge = Date.now() - (msg.timestamp || 0);
+    const msgAge = Date.now() - (normalized.timestamp || 0);
+    if (!isElementConnected(chatPanel)) {
+      chatPanel = document.getElementById('filmsync-chat-panel');
+    }
     const isPanelActive = chatPanel && chatPanel.classList.contains('active');
     const isPanelHidden = chatPanel && (chatPanel.style.opacity === '0' || !isPanelActive);
     const isSelfNormalChat = !msg.isSystem && msg.username === username;
     const isSelfSystemJoinMsg = msg.isSystem && msg.message && typeof msg.message === 'string' && msg.message.startsWith(username) && msg.message.includes('odaya katıldı');
 
-    if (msgAge < 10000 && !isSelfNormalChat && !isSelfSystemJoinMsg) {
+    if (!alreadyKnown && msgAge < 10000 && !isSelfNormalChat && !isSelfSystemJoinMsg) {
       if (!msg.isSystem) {
         soundEffects.playMessageBubble();
       }
@@ -1739,14 +1762,23 @@ function cleanupFirebase(isExplicitLeave = false) {
       });
     }
 
-    db.ref(`rooms/${roomId}/lastState`).off();
-    db.ref(`rooms/${roomId}/messages`).off();
-    db.ref(`rooms/${roomId}/users`).off();
-    db.ref(`rooms/${roomId}/reactions`).off();
+    const roomsToDetach = new Set([roomId, activeListenerRoomId].filter(Boolean));
+    roomsToDetach.forEach((rId) => {
+      db.ref(`rooms/${rId}/hostId`).off();
+      db.ref(`rooms/${rId}/hostOnly`).off();
+      db.ref(`rooms/${rId}/lastState`).off();
+      db.ref(`rooms/${rId}/messages`).off();
+      db.ref(`rooms/${rId}/users`).off();
+      db.ref(`rooms/${rId}/reactions`).off();
+    });
     db.ref('.info/serverTimeOffset').off();
     
     renderedMessageKeys.clear();
+    roomMessagesMap.clear();
+    messagesQueue = [];
   }
+  isFirebaseInitialized = false;
+  activeListenerRoomId = null;
 }
 
 // Medya Olayını Gönderme
@@ -2214,12 +2246,42 @@ function handlePlayingEvent() {
 
 // --- 🎨 2026 FROSTED GLASS YÜZEN SOHBET VE KONTROL PODU ---
 function createChatUI() {
-  if (document.getElementById('filmsync-root')) return;
+  const existingRoots = [];
+  try {
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('#filmsync-root').forEach(el => existingRoots.push(el));
+    }
+  } catch (e) {}
+  const fallbackRoot = document.getElementById('filmsync-root');
+  if (fallbackRoot && !existingRoots.includes(fallbackRoot)) existingRoots.push(fallbackRoot);
+
+  let ownRoot = null;
+  for (const r of existingRoots) {
+    const owner = r && typeof r.getAttribute === 'function' ? r.getAttribute('data-filmsync-client') : null;
+    if (!ownRoot && owner === myClientId) {
+      ownRoot = r;
+    } else if (r && typeof r.remove === 'function') {
+      r.remove();
+    }
+  }
+
+  if (ownRoot) {
+    chatPanel = document.getElementById('filmsync-chat-panel');
+    messageInput = document.getElementById('filmsyncMsgInput');
+    messageList = document.getElementById('filmsync-messages');
+    reactionContainer = document.getElementById('filmsync-reaction-layer');
+    ensureRootInFullscreenElement();
+    if (roomMessagesMap.size > 0 && messageList && messageList.children && messageList.children.length === 0) {
+      hydrateMessageListFromCache();
+    }
+    return;
+  }
 
   panelForceOpenUntil = Date.now() + 8000;
 
   const root = document.createElement('div');
   root.id = 'filmsync-root';
+  root.setAttribute('data-filmsync-client', myClientId);
   root.setAttribute('style', [
     'position: fixed',
     'top: 0',
@@ -2228,6 +2290,13 @@ function createChatUI() {
     'height: 100%',
     'z-index: 2147483647',
     'pointer-events: none',
+    'background: transparent',
+    'border: none',
+    'margin: 0',
+    'padding: 0',
+    'box-shadow: none',
+    'transform: none',
+    'filter: none',
     'display: block',
     'visibility: visible',
     'opacity: 1',
@@ -2254,6 +2323,13 @@ function createChatUI() {
       height: 100% !important;
       z-index: 2147483647 !important;
       pointer-events: none !important;
+      background: transparent !important;
+      border: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+      transform: none !important;
+      filter: none !important;
       display: block !important;
       visibility: visible !important;
       opacity: 1 !important;
@@ -2575,7 +2651,7 @@ function createChatUI() {
       box-shadow: 0 4px 18px rgba(229, 9, 20, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
     }
     .filmsync-msg-row.other .filmsync-msg-bubble {
-      background: rgba(24, 27, 42, 0.60) !important;
+      background: rgba(24, 27, 42, 0.50) !important;
       backdrop-filter: blur(16px) saturate(180%) !important;
       -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
       border-bottom-left-radius: 4px !important;
@@ -2799,7 +2875,7 @@ function createChatUI() {
     /* Mesaj Giriş Alanı - Sakin & Şık Cam Çerçeve */
     .filmsync-input-area {
       padding: 8px 12px 12px 12px !important;
-      background: rgba(16, 18, 30, 0.40) !important;
+      background: rgba(16, 18, 30, 0.30) !important;
       backdrop-filter: blur(16px) saturate(180%) !important;
       -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
       border-top: 1px solid rgba(255, 255, 255, 0.10) !important;
@@ -3055,26 +3131,7 @@ function createChatUI() {
       }
     }
 
-    /* Sayfa ve Oynatıcı - Tam Boyut Cam Akış */
-    body.filmsync-sidebar-open {
-      overflow-x: hidden !important;
-    }
-
-    /* Netflix, YouTube, Disney+ vb. Oynatıcı İzolasyonları ve Daraltma */
-    /* Not: DOM Reflow (yeniden hesaplama) performans kaybını önlemek için width yerine transform (scale) vs. kullanılabilir
-       Ancak video elementleri için genellikle transform sorun yaratır. Performansı artırmak için transitionları layout özelliklerinde kısıtlıyoruz. */
-    body.filmsync-sidebar-open .watch-video,
-    body.filmsync-sidebar-open .nf-player-container,
-    body.filmsync-sidebar-open #ytd-player,
-    body.filmsync-sidebar-open .html5-video-player,
-    body.filmsync-sidebar-open disney-web-player,
-    body.filmsync-sidebar-open .btm-media-player,
-    body.filmsync-sidebar-open .media-client-container {
-      width: calc(100% - 390px) !important;
-      max-width: calc(100% - 390px) !important;
-      left: 0 !important;
-      transition: none !important; /* DOM reflow performans kaybını engellemek için */
-    }
+    /* Oynatıcılar %100 tam genişlikte kalır; yüzen sohbet podu video katmanının üzerinde bağımsız saydam overlay olarak çalışır. */
 
     @keyframes fs-spin {
       0% { transform: rotate(0deg); }
@@ -3164,14 +3221,20 @@ function createChatUI() {
     <div id="filmsync-reaction-layer"></div>
   `;
 
-  const mountTarget = document.body || document.documentElement;
+  const fsElement = document.fullscreenElement ||
+                    document.webkitFullscreenElement ||
+                    document.mozFullScreenElement ||
+                    document.msFullscreenElement;
+  const mountTarget = (fsElement && fsElement.tagName !== 'VIDEO' && fsElement.tagName !== 'IFRAME')
+    ? fsElement
+    : (document.body || document.documentElement);
   mountTarget.appendChild(root);
 
   const metaDynamic = root.querySelector('#filmsyncRoomMeta .dynamic-text');
   if (metaDynamic) metaDynamic.textContent = username || 'Anonim';
   (document.head || document.documentElement).appendChild(style);
 
-  document.body?.classList.add('filmsync-sidebar-open');
+  document.body?.classList.remove('filmsync-sidebar-open');
   document.documentElement.setAttribute('data-filmsync-chat-open', 'true');
 
   chatPanel = document.getElementById('filmsync-chat-panel');
@@ -3365,27 +3428,21 @@ function createChatUI() {
   }
 
   attachGlobalKeyListeners();
+  setupFullscreenListener();
+  setupFullscreenIdleDetector();
   broadcastChatState(true);
   startAutoHideTimer(AUTO_HIDE_DELAY);
+
+  renderedMessageKeys.clear();
+  hydrateMessageListFromCache();
 
   if (messagesQueue.length > 0) {
     messagesQueue.forEach(msg => appendMessage(msg));
     messagesQueue = [];
   }
 
-  if (db && roomId) {
-    db.ref(`rooms/${roomId}/messages`).limitToLast(50).once('value').then((snapshot) => {
-      const messages = snapshot.val();
-      if (messages) {
-        Object.entries(messages).forEach(([key, msg]) => {
-          if (!renderedMessageKeys.has(key)) {
-            renderedMessageKeys.add(key);
-            appendMessage({ ...msg, timestamp: msg.timestamp || Date.now() });
-          }
-        });
-      }
-    });
-  }
+  updateRoomInfoBar(cachedUsersList, lastKnownState);
+  syncMessagesFromFirebase();
 }
 
 // Genişletilmiş Cam Emoji Paleti Fonksiyonları & Dış Tıklama Kapatıcısı (Top-Level Tekil)
@@ -3583,7 +3640,6 @@ function openChatPanelAndFocus(resetGrace = true) {
     chatPanel.style.opacity = '1';
     chatPanel.style.pointerEvents = 'auto';
     chatPanel.style.visibility = 'visible';
-    document.body?.classList.add('filmsync-sidebar-open');
   }
   if (miniToolbar) {
     miniToolbar.classList.add('panel-active');
@@ -3605,9 +3661,7 @@ function openChatPanelAndFocus(resetGrace = true) {
       try { messageInput.focus(); } catch (e) {}
     }, 50);
   }
-  if (messageList) {
-    messageList.scrollTop = messageList.scrollHeight;
-  }
+  scrollMessageListToBottom();
 }
 
 function startUIKeeper() {
@@ -3778,12 +3832,19 @@ function removeChatUI() {
   if (navigator.keyboard && typeof navigator.keyboard.unlock === 'function') {
     try { navigator.keyboard.unlock(); } catch (e) {}
   }
+  try {
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('#filmsync-root').forEach(el => el.remove());
+    }
+  } catch (e) {}
   const root = document.getElementById('filmsync-root');
   if (root) root.remove();
   chatPanel = null;
   messageInput = null;
   messageList = null;
   reactionContainer = null;
+  renderedMessageKeys.clear();
+  messagesQueue = [];
   document.getElementById('filmsync-injected-styles')?.remove();
   document.body?.classList.remove('filmsync-sidebar-open');
   broadcastChatState(false);
@@ -3812,7 +3873,6 @@ function toggleChatPanel() {
   const logoToggleBtn = document.querySelector('.filmsync-tool-btn.tp-logo');
 
   if (isOpened) {
-    document.body?.classList.add('filmsync-sidebar-open');
     chatPanel.style.opacity = '1';
     chatPanel.style.pointerEvents = 'auto';
     if (miniToolbar) {
@@ -3822,7 +3882,7 @@ function toggleChatPanel() {
     }
     if (!messageInput) messageInput = document.getElementById('filmsyncMsgInput');
     messageInput?.focus();
-    if (messageList) messageList.scrollTop = messageList.scrollHeight;
+    scrollMessageListToBottom();
     if (chatToggleBtn) {
       chatToggleBtn.setAttribute('data-tooltip', 'Sohbeti Gizle');
       chatToggleBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z"/></svg>';
@@ -4157,7 +4217,6 @@ function handleGlobalEnterKey(e) {
       chatPanel.classList.add('active');
       chatPanel.style.opacity = '1';
       chatPanel.style.pointerEvents = 'auto';
-      document.body?.classList.add('filmsync-sidebar-open');
     }
     const miniToolbar = document.getElementById('filmsync-mini-toolbar');
     if (miniToolbar) {
@@ -4171,6 +4230,7 @@ function handleGlobalEnterKey(e) {
     if (messageInput) {
       messageInput.focus();
     }
+    scrollMessageListToBottom();
     return;
   }
 
@@ -4204,7 +4264,6 @@ function handleGlobalEnterKey(e) {
       chatPanel.classList.add('active');
       chatPanel.style.opacity = '1';
       chatPanel.style.pointerEvents = 'auto';
-      document.body?.classList.add('filmsync-sidebar-open');
     }
     const miniToolbar = document.getElementById('filmsync-mini-toolbar');
     if (miniToolbar) {
@@ -4225,6 +4284,7 @@ function handleGlobalEnterKey(e) {
         messageInput.dispatchEvent(new Event('input', { bubbles: true }));
       }
     }
+    scrollMessageListToBottom();
     return;
   }
 }
@@ -4278,11 +4338,107 @@ function sendSystemMessage(text) {
   });
 }
 
-function appendMessage({ username: msgUser, message, isSystem, timestamp }) {
-  if (!messageList) {
-    messagesQueue.push({ username: msgUser, message, isSystem, timestamp });
+function isElementConnected(el) {
+  if (!el) return false;
+  if (el.isConnected !== undefined) return !!el.isConnected;
+  return el.id ? document.getElementById(el.id) === el : true;
+}
+
+function getLiveMessageList() {
+  if (isElementConnected(messageList)) return messageList;
+  const live = document.getElementById('filmsync-messages');
+  if (isElementConnected(live)) {
+    messageList = live;
+    return live;
+  }
+  messageList = null;
+  return null;
+}
+
+function scrollMessageListToBottom() {
+  const liveList = getLiveMessageList();
+  if (!liveList) return;
+  liveList.scrollTop = liveList.scrollHeight;
+  try {
+    requestAnimationFrame(() => {
+      const rafList = getLiveMessageList();
+      if (rafList) rafList.scrollTop = rafList.scrollHeight;
+    });
+  } catch (e) {}
+}
+
+function upsertRoomMessage(key, rawMsg) {
+  const normalized = {
+    key: key || null,
+    username: (rawMsg && rawMsg.username) || 'Anonim',
+    message: (rawMsg && rawMsg.message) || '',
+    isSystem: !!(rawMsg && rawMsg.isSystem),
+    timestamp: (rawMsg && typeof rawMsg.timestamp === 'number') ? rawMsg.timestamp : Date.now()
+  };
+  if (key) {
+    roomMessagesMap.set(key, normalized);
+    while (roomMessagesMap.size > 50) {
+      const oldestKey = roomMessagesMap.keys().next().value;
+      if (oldestKey === undefined) break;
+      roomMessagesMap.delete(oldestKey);
+    }
+  }
+  return normalized;
+}
+
+function hydrateMessageListFromCache() {
+  const liveList = getLiveMessageList();
+  if (!liveList) return;
+  liveList.innerHTML = '';
+  renderedMessageKeys.clear();
+  const sorted = Array.from(roomMessagesMap.values()).sort((a, b) => {
+    const dt = (a.timestamp || 0) - (b.timestamp || 0);
+    if (dt !== 0) return dt;
+    return String(a.key || '').localeCompare(String(b.key || ''));
+  });
+  sorted.slice(-35).forEach(msg => appendMessage(msg));
+  scrollMessageListToBottom();
+}
+
+function syncMessagesFromFirebase() {
+  if (!db || !roomId) return;
+  const targetRoomId = roomId;
+  try {
+    db.ref(`rooms/${targetRoomId}/messages`).limitToLast(50).once('value').then((snapshot) => {
+      if (targetRoomId !== roomId) return;
+      const messages = snapshot ? snapshot.val() : null;
+      if (!messages) return;
+      let hasMissing = false;
+      Object.entries(messages).forEach(([key, msg]) => {
+        if (!msg) return;
+        if (!roomMessagesMap.has(key) || !renderedMessageKeys.has(key)) {
+          hasMissing = true;
+        }
+        upsertRoomMessage(key, msg);
+      });
+      const liveList = getLiveMessageList();
+      if (hasMissing || (liveList && liveList.children && liveList.children.length === 0 && roomMessagesMap.size > 0)) {
+        hydrateMessageListFromCache();
+      }
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+function appendMessage(payload) {
+  if (!payload) return;
+  const { key, username: msgUser, message, isSystem, timestamp } = payload;
+  if (key) {
+    upsertRoomMessage(key, { username: msgUser, message, isSystem, timestamp });
+  }
+  const liveList = getLiveMessageList();
+  if (!liveList) {
+    if (!key) {
+      messagesQueue.push({ username: msgUser, message, isSystem, timestamp });
+      if (messagesQueue.length > 50) messagesQueue.shift();
+    }
     return;
   }
+  if (key && renderedMessageKeys.has(key)) return;
 
   const row = document.createElement('div');
   row.classList.add('filmsync-msg-row');
@@ -4320,11 +4476,12 @@ function appendMessage({ username: msgUser, message, isSystem, timestamp }) {
     row.appendChild(msgBubble);
   }
 
-  messageList.appendChild(row);
-  while (messageList.children.length > 35) {
-    messageList.removeChild(messageList.firstChild);
+  liveList.appendChild(row);
+  if (key) renderedMessageKeys.add(key);
+  while (liveList.children.length > 35) {
+    liveList.removeChild(liveList.firstChild);
   }
-  messageList.scrollTop = messageList.scrollHeight;
+  liveList.scrollTop = liveList.scrollHeight;
 }
 
 function updateUsersDisplay(usersList) {
@@ -4501,6 +4658,7 @@ function setupFullscreenListener() {
       if (window !== window.top) {
         // IFRAME BAĞLAMINDA (Dizipal, Vidmoly, HDFilmCehennemi, FullHDFilmizlesene player içi tam ekran)
         if (fsElement) {
+          if (!roomId) return;
           Logger.log('[FilmSync Iframe FS] Iframe tam ekran oldu, arayüz enjekte ediliyor.');
           createChatUI();
           
@@ -4513,15 +4671,22 @@ function setupFullscreenListener() {
             root.style.position = 'fixed';
             root.style.zIndex = '2147483647';
           }
+          scrollMessageListToBottom();
+          setTimeout(scrollMessageListToBottom, 120);
           
           initializeFirebase(firebaseConfig);
+          syncMessagesFromFirebase();
         } else if (!isParentIframeFullscreen) {
           Logger.log('[FilmSync Iframe FS] Iframe tam ekrandan çıktı, arayüz siliniyor.');
           removeChatUI();
         }
       } else {
         // ANA SAYFA (TOP WINDOW) BAĞLAMINDA
-        const root = document.getElementById('filmsync-root');
+        let root = document.getElementById('filmsync-root');
+        if (!root && roomId && (shouldShowChatUIInTop() || isMovieWatchUrl(window.location.href))) {
+          createChatUI();
+          root = document.getElementById('filmsync-root');
+        }
         if (!root) return;
 
         // KRİTİK DÜZELTME: Eğer tam ekrana geçen element bir <iframe> ise,
@@ -4551,11 +4716,21 @@ function setupFullscreenListener() {
           ? document.body
           : (fsElement.tagName === 'VIDEO' ? (fsElement.parentElement || document.body) : fsElement);
 
-        if (targetContainer) {
+        if (targetContainer && root.parentNode !== targetContainer) {
           targetContainer.appendChild(root);
           root.style.position = 'fixed';
           root.style.zIndex = '2147483647';
         }
+        chatPanel = document.getElementById('filmsync-chat-panel');
+        messageList = document.getElementById('filmsync-messages');
+        messageInput = document.getElementById('filmsyncMsgInput');
+        reactionContainer = document.getElementById('filmsync-reaction-layer');
+        if (roomMessagesMap.size > 0 && messageList && messageList.children && messageList.children.length === 0) {
+          hydrateMessageListFromCache();
+        }
+        scrollMessageListToBottom();
+        setTimeout(scrollMessageListToBottom, 120);
+        syncMessagesFromFirebase();
         
         Logger.log(`[FilmSync] Tam ekran: root → ${fsElement ? 'fullscreenElement' : 'body'}`);
       }
@@ -5016,10 +5191,12 @@ function startIframeFullscreenKeeper() {
     const isEffectivelyFullscreen = !!(fsElement || (isParentIframeFullscreen && (videoElement || findBestVideoElement())));
     
     if (isEffectivelyFullscreen) {
+      if (!roomId) return;
       if (!root) {
         Logger.log('[FilmSync Iframe Keeper] Tam ekran algılandı, UI oluşturuluyor.');
         createChatUI();
         initializeFirebase(firebaseConfig);
+        syncMessagesFromFirebase();
       }
       
       const currentRoot = document.getElementById('filmsync-root');
@@ -5149,6 +5326,18 @@ function ensureRootInFullscreenElement() {
   } else if (document.body && root.parentNode !== document.body) {
     document.body.appendChild(root);
   }
+  const styleEl = document.getElementById('filmsync-injected-styles');
+  if (styleEl && document.head && styleEl.parentNode !== document.head) {
+    document.head.appendChild(styleEl);
+  }
+  chatPanel = document.getElementById('filmsync-chat-panel');
+  messageList = document.getElementById('filmsync-messages');
+  messageInput = document.getElementById('filmsyncMsgInput');
+  reactionContainer = document.getElementById('filmsync-reaction-layer');
+  if (roomMessagesMap.size > 0 && messageList && messageList.children && messageList.children.length === 0) {
+    hydrateMessageListFromCache();
+  }
+  scrollMessageListToBottom();
 }
 
 // Cross-Frame Köprüsü (Iframe içinden basılan tuşları, fare hareketini ve video durumunu ana pencereye aktarır)
@@ -5192,18 +5381,35 @@ window.addEventListener('message', (event) => {
       isRoomActiveInTop = !!event.data.isRoomActive;
       document.documentElement.setAttribute('data-filmsync-room-active', isRoomActiveInTop ? 'true' : 'false');
     }
-    if (window !== window.top && event.data.roomId && !roomId) {
-      roomId = event.data.roomId;
-      if (event.data.userId) userId = event.data.userId;
-      if (event.data.username) username = event.data.username;
-      if (event.data.hostId) hostId = event.data.hostId;
-      if (event.data.hostOnly !== undefined) hostOnly = event.data.hostOnly;
-      syncRoomAttributeToDOM();
-      startVideoTracking();
-      startDriftCorrection();
-      setupFullscreenListener();
-      setupFullscreenIdleDetector();
-      startIframeFullscreenKeeper();
+    if (window !== window.top) {
+      if (event.data.isRoomActive === false || !event.data.roomId) {
+        if (roomId) {
+          roomId = null;
+          removeChatUI();
+          cleanupFirebase(false);
+          syncRoomAttributeToDOM();
+        }
+      } else if (event.data.roomId !== roomId) {
+        if (roomId) {
+          cleanupFirebase(false);
+        }
+        roomId = event.data.roomId;
+        if (event.data.userId) userId = event.data.userId;
+        if (event.data.username) username = event.data.username;
+        if (event.data.hostId) hostId = event.data.hostId;
+        if (event.data.hostOnly !== undefined) hostOnly = event.data.hostOnly;
+        syncRoomAttributeToDOM();
+        startVideoTracking();
+        startDriftCorrection();
+        setupFullscreenListener();
+        setupFullscreenIdleDetector();
+        startIframeFullscreenKeeper();
+        if (document.getElementById('filmsync-root')) {
+          initializeFirebase(firebaseConfig);
+          hydrateMessageListFromCache();
+          syncMessagesFromFirebase();
+        }
+      }
     }
   } else if (event.data.type === 'filmsync-parent-iframe-fullscreen') {
     isParentIframeFullscreen = !!event.data.isFullscreen;

@@ -70,7 +70,7 @@ Bu depoda otomatik GitHub Pages dağıtım iş akışı (`.github/workflows/depl
 
 ## 🧪 Doğrulama ve Paketleme
 
-Eklenti ZIP paketini (`docs/film-partisi-extension.zip`) yeniden üretmek ve 67 senaryolu regresyon test paketini çalıştırmak için:
+Eklenti ZIP paketini (`docs/film-partisi-extension.zip`) yeniden üretmek ve 75 senaryolu regresyon test paketini çalıştırmak için:
 
 ```bash
 npm run build

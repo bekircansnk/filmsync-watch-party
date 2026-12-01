@@ -2995,5 +2995,320 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   console.log('✅ Test 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2.1 (Tam Ekran Dağılım, Kalıcı Palet, Listener Zırhı & Tekil Cursor) Başarılı.');
 }
 
-console.log('\n🎉 TÜM TESTLER (74/74) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+// TEST 75: Netflix/YouTube Ekran Daraltma Yasağı, Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2)
+{
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const contentJs = fs.readFileSync(path.join(__dirname, '../extension/content.js'), 'utf8');
+
+  // 1. Statik regresyon kontrolleri (B1 & B2 kök nedenleri)
+  assert(!contentJs.includes('calc(100% - 390px)'), 'B1: Oynatıcıyı 390px daraltan eski CSS kuralı tamamen kaldırılmış olmalı');
+  assert(!/body\.filmsync-sidebar-open\s+\.(?:watch-video|nf-player-container|html5-video-player)/.test(contentJs), 'B1: Netflix/YouTube oynatıcı kapsayıcılarını daraltan CSS seçicileri olmamalı');
+  assert(!contentJs.includes('body.filmsync-sidebar-open #ytd-player'), 'B1: YouTube #ytd-player daraltma kuralı olmamalı');
+  assert(contentJs.includes('background: transparent !important'), 'B1: #filmsync-root açıkça saydam (transparent) arka plana sahip olmalı');
+  assert(contentJs.includes('roomMessagesMap'), 'B2: Tekil SSOT roomMessagesMap önbelleği tanımlı olmalı');
+  assert(contentJs.includes('function hydrateMessageListFromCache()'), 'B2: Tam ekran/yeniden kurulum hidrasyon fonksiyonu tanımlı olmalı');
+  assert(contentJs.includes('function syncMessagesFromFirebase()'), 'B2: Firebase mesaj eşitleme yardımcısı tanımlı olmalı');
+  assert(contentJs.includes('function scrollMessageListToBottom()'), 'B2: Tam ekran geçişi sonrası scroll koruma yardımcısı tanımlı olmalı');
+  const fsListenerBlock = contentJs.slice(contentJs.indexOf('function setupFullscreenListener()'), contentJs.indexOf('function showAutoJoinOverlay('));
+  assert(fsListenerBlock.includes('scrollMessageListToBottom()'), 'B2: setupFullscreenListener taşıma sonrası scrollMessageListToBottom çağırmalı');
+  assert(contentJs.includes('activeListenerRoomId'), 'B2: Oda değişimlerinde dinleyici takibi için activeListenerRoomId bulunmalı');
+  assert(contentJs.includes('data-filmsync-client'), 'B2: Zombi root tespiti için data-filmsync-client damgası bulunmalı');
+
+  const cleanupBlock = contentJs.slice(contentJs.indexOf('function cleanupFirebase('), contentJs.indexOf('// Medya Olayını Gönderme'));
+  assert(cleanupBlock.includes('isFirebaseInitialized = false;'), 'B2: cleanupFirebase isFirebaseInitialized bayrağını sıfırlamalı');
+  assert(cleanupBlock.includes('activeListenerRoomId = null;'), 'B2: cleanupFirebase activeListenerRoomId bayrağını sıfırlamalı');
+
+  const chatStateIdx = contentJs.indexOf("event.data.type === 'filmsync-chat-state'");
+  const chatStateBlock = contentJs.slice(chatStateIdx, chatStateIdx + 1200);
+  assert(chatStateBlock.includes('event.data.roomId !== roomId'), 'B2: Alt iframe filmsync-chat-state dinleyicisi oda değişiminde eski roomId üzerine yazabilmeli');
+
+  // 2. Canlı VM Simülasyonu: Zombi root temizliği, tam ekran geçişinde sohbet hidrasyonu ve kopuk DOM koruması
+  const elementsById = {};
+  const windowListeners = {};
+  const documentListeners = {};
+  const intervals = [];
+  let runtimeMessageListener = null;
+  let childAddedHandler = null;
+  let zombieRemoved = false;
+
+  function createMockEl(tag, id = null) {
+    const classes = new Set();
+    const attrs = {};
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: id || '',
+      isConnected: true,
+      parentNode: null,
+      children,
+      value: '',
+      textContent: '',
+      scrollTop: 0,
+      scrollHeight: 100,
+      style: {
+        setProperty(k, v) { this[k] = v; }
+      },
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        contains: (c) => classes.has(c),
+        toggle: (c) => {
+          if (classes.has(c)) { classes.delete(c); return false; }
+          classes.add(c); return true;
+        }
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] || null,
+      removeAttribute: (k) => { delete attrs[k]; },
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+      appendChild: (child) => {
+        if (child) {
+          child.parentNode = el;
+          child.isConnected = el.isConnected;
+          children.push(child);
+          if (child.id) elementsById[child.id] = child;
+        }
+        return child;
+      },
+      removeChild: (child) => {
+        const idx = children.indexOf(child);
+        if (idx >= 0) children.splice(idx, 1);
+      },
+      remove: () => {
+        el.isConnected = false;
+        if (el.id && elementsById[el.id] === el) delete elementsById[el.id];
+        if (el.getAttribute('data-filmsync-client') === 'old_client') zombieRemoved = true;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      focus: () => {},
+      blur: () => {},
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => '',
+      set: (html) => {
+        if (html === '') {
+          children.length = 0;
+          return;
+        }
+        if (html && html.includes('filmsync-chat-panel')) {
+          const toolbar = createMockEl('div', 'filmsync-mini-toolbar');
+          const panel = createMockEl('div', 'filmsync-chat-panel');
+          panel.classList.add('active');
+          const closeBtn = createMockEl('button', 'filmsyncCloseBtn');
+          const sendBtn = createMockEl('button', 'filmsyncSendBtn');
+          const msgInput = createMockEl('input', 'filmsyncMsgInput');
+          const msgList = createMockEl('div', 'filmsync-messages');
+          const reactLayer = createMockEl('div', 'filmsync-reaction-layer');
+          const meta = createMockEl('div', 'filmsyncRoomMeta');
+          [toolbar, panel, closeBtn, sendBtn, msgInput, msgList, reactLayer, meta].forEach(c => {
+            c.parentNode = el;
+            elementsById[c.id] = c;
+            children.push(c);
+          });
+        }
+      }
+    });
+    if (id) elementsById[id] = el;
+    return el;
+  }
+
+  const mockBody = createMockEl('body');
+  const mockHead = createMockEl('head');
+  const mockDocEl = createMockEl('html');
+  const mockFsPlayer = createMockEl('div', 'ytd-player');
+
+  // Eski oturumdan kalan zombi root
+  const zombieRoot = createMockEl('div', 'filmsync-root');
+  zombieRoot.setAttribute('data-filmsync-client', 'old_client');
+  mockBody.appendChild(zombieRoot);
+
+  const storageData = {};
+  const mockWindow = {
+    location: {
+      href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      protocol: 'https:',
+      host: 'www.youtube.com',
+      hostname: 'www.youtube.com',
+      pathname: '/watch',
+      search: '?v=dQw4w9WgXcQ'
+    },
+    innerWidth: 1440,
+    innerHeight: 900,
+    frames: [],
+    postMessage: () => {},
+    addEventListener: (type, fn) => {
+      if (!windowListeners[type]) windowListeners[type] = [];
+      windowListeners[type].push(fn);
+    },
+    removeEventListener: () => {},
+    dispatchEvent: (evt) => {
+      (windowListeners[evt.type] || []).forEach(fn => fn(evt));
+    },
+    focus: () => {}
+  };
+  mockWindow.top = mockWindow;
+
+  const mockDocument = {
+    title: 'YouTube',
+    hidden: false,
+    visibilityState: 'visible',
+    body: mockBody,
+    head: mockHead,
+    documentElement: mockDocEl,
+    activeElement: mockBody,
+    fullscreenElement: null,
+    createElement: (tag) => createMockEl(tag),
+    getElementById: (id) => elementsById[id] || null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === '#filmsync-root' && elementsById['filmsync-root']) ? [elementsById['filmsync-root']] : [],
+    addEventListener: (type, fn) => {
+      if (!documentListeners[type]) documentListeners[type] = [];
+      documentListeners[type].push(fn);
+    },
+    removeEventListener: () => {},
+    dispatchEvent: (evt) => {
+      (documentListeners[evt.type] || []).forEach(fn => fn(evt));
+    }
+  };
+
+  const sandbox = {
+    window: mockWindow,
+    document: mockDocument,
+    navigator: { keyboard: { lock: () => Promise.resolve(), unlock: () => {} } },
+    location: mockWindow.location,
+    localStorage: { length: 0, key: () => null, removeItem: () => {} },
+    sessionStorage: { removeItem: () => {}, getItem: () => null, setItem: () => {} },
+    performance: { getEntriesByType: () => [] },
+    CustomEvent: function(type, opts) { this.type = type; this.detail = opts ? opts.detail : null; },
+    Event: function(type) { this.type = type; },
+    MutationObserver: function() { this.observe = () => {}; this.disconnect = () => {}; },
+    URL,
+    URLSearchParams,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    clearInterval: () => {},
+    requestAnimationFrame: (fn) => fn(),
+    firebase: {
+      apps: [{}],
+      initializeApp: () => {},
+      database: Object.assign(() => ({
+        ref: (refPath) => ({
+          on: () => {},
+          off: () => {},
+          once: () => Promise.resolve({ val: () => null }),
+          update: () => Promise.resolve(),
+          set: () => Promise.resolve(),
+          push: () => Promise.resolve(),
+          remove: () => Promise.resolve(),
+          onDisconnect: () => ({ remove: () => Promise.resolve(), update: () => Promise.resolve() }),
+          limitToLast: () => ({
+            once: () => Promise.resolve({ val: () => null }),
+            on: (evt, cb) => {
+              if (evt === 'child_added' && String(refPath).includes('/messages')) {
+                childAddedHandler = cb;
+              }
+            }
+          })
+        })
+      }), {
+        ServerValue: { TIMESTAMP: Date.now() },
+        forceWebSockets: () => {}
+      })
+    },
+    chrome: {
+      runtime: {
+        lastError: null,
+        getURL: (p) => 'chrome-extension://test/' + p,
+        sendMessage: (msg, cb) => {
+          if (msg && msg.type === 'get-tab-id' && cb) cb({ tabId: 75 });
+        },
+        onMessage: {
+          addListener: (fn) => { runtimeMessageListener = fn; }
+        }
+      },
+      storage: {
+        local: {
+          get: (keys, cb) => cb({ ...storageData }),
+          set: (obj, cb) => { Object.assign(storageData, obj); if (cb) cb(); }
+        },
+        onChanged: {
+          addListener: () => {}
+        }
+      }
+    }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(contentJs, sandbox);
+
+  storageData.roomId = 'ROOM75';
+  storageData.username = 'Bekir';
+  storageData.userId = 'u_bekir';
+  runtimeMessageListener({
+    type: 'settings-updated',
+    roomId: 'ROOM75',
+    username: 'Bekir',
+    userId: 'u_bekir',
+    forceOpenChat: true
+  }, {}, () => {});
+
+  assert(zombieRemoved, 'Eski zombi #filmsync-root düğümü yeni createChatUI sırasında temizlenmeli');
+  assert(!!elementsById['filmsync-root'] && elementsById['filmsync-root'].getAttribute('data-filmsync-client') !== 'old_client', 'Yeni tekil #filmsync-root geçerli client damgasıyla oluşturulmalı');
+  assert(!mockBody.classList.contains('filmsync-sidebar-open'), 'Oynatıcıyı daraltan filmsync-sidebar-open sınıfı body üzerine eklenmemeli');
+
+  const asyncTick = () => new Promise(resolve => setImmediate(resolve));
+  asyncTick().then(() => {
+    assert(typeof childAddedHandler === 'function', 'Firebase mesaj child_added dinleyicisi bağlanmış olmalı');
+    childAddedHandler({ key: 'm1', val: () => ({ username: 'evo', message: 'normal mod 1', timestamp: 1000 }) });
+    childAddedHandler({ key: 'm2', val: () => ({ username: 'Bekir', message: 'normal mod 2', timestamp: 2000 }) });
+
+    let msgList = elementsById['filmsync-messages'];
+    assert.strictEqual(msgList.children.length, 2, 'Normal modda gelen 2 mesaj #filmsync-messages içinde görünmeli');
+
+    // Tam ekran geçişinde UI silinip yeniden oluşturulsa bile sohbet ayrışmamalı!
+    mockDocument.fullscreenElement = mockFsPlayer;
+    delete elementsById['filmsync-root'];
+    delete elementsById['filmsync-messages'];
+    runtimeMessageListener({ type: 'open-chat-panel', roomId: 'ROOM75' }, {}, () => {});
+
+    assert(elementsById['filmsync-root'].parentNode === mockFsPlayer, 'Tam ekranda yeni #filmsync-root doğrudan fullscreenElement içine mount edilmeli');
+    msgList = elementsById['filmsync-messages'];
+    assert.strictEqual(msgList.children.length, 2, 'Tam ekrana geçince önceki 2 mesaj kaybolmadan hidrate edilmeli');
+
+    // Kopuk (detached) DOM sırasında gelen mesaj kaybolmamalı, tekrar bağlandığında hidrate olmalı
+    msgList.isConnected = false;
+    childAddedHandler({ key: 'm3', val: () => ({ username: 'evo', message: 'tam ekran 3', timestamp: 3000 }) });
+    childAddedHandler({ key: 'm2', val: () => ({ username: 'Bekir', message: 'normal mod 2', timestamp: 2000 }) });
+
+    mockDocument.fullscreenElement = null;
+    delete elementsById['filmsync-root'];
+    delete elementsById['filmsync-messages'];
+    runtimeMessageListener({ type: 'open-chat-panel', roomId: 'ROOM75' }, {}, () => {});
+
+    msgList = elementsById['filmsync-messages'];
+    assert.strictEqual(msgList.children.length, 3, 'Normal moda dönünce kopuk DOM sırasında gelen m3 dahil tüm 3 mesaj tekilleştirilmiş olarak görünmeli');
+
+    // Tarayıcı root'u fullscreenElement içine taşırken scrollTop sıfırlasa bile fullscreenchange sonrasında en alta kaymalı
+    mockDocument.fullscreenElement = mockFsPlayer;
+    msgList.scrollTop = 0;
+    mockDocument.dispatchEvent({ type: 'fullscreenchange' });
+    assert.strictEqual(msgList.scrollTop, msgList.scrollHeight, 'fullscreenchange sonrası scrollTop en alta (scrollHeight) sabitlenmeli');
+
+    console.log('✅ Test 75: Netflix/YouTube Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2) Başarılı.');
+    console.log('\n🎉 TÜM TESTLER (75/75) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+  }).catch((err) => {
+    console.error('❌ Test 75 Hatası:', err);
+    process.exit(1);
+  });
+}
 
