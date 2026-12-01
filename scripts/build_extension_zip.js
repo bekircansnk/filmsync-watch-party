@@ -2,6 +2,10 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
+
+const PORTAL_BASE_URL = 'https://bekircansnk.github.io/filmsync-watch-party/';
+const RELEASE_NOTES = 'Otomatik GitHub güncelleme motoru, tam saydam oynatıcı overlay ve tekil normal/tam ekran sohbet.';
 
 // CRC32 Table
 const crcTable = new Uint32Array(256);
@@ -116,9 +120,38 @@ function buildExtensionZipBuffer(extensionDir) {
 function generateZipFile() {
   const extDir = path.join(__dirname, '../extension');
   const outZipPath = path.join(__dirname, '../docs/film-partisi-extension.zip');
+  const outVersionPath = path.join(__dirname, '../docs/version.json');
+  const extVersionPath = path.join(extDir, 'version.json');
+  const manifestPath = path.join(extDir, 'manifest.json');
+
+  const manifestData = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const version = manifestData.version || '1.0.0';
+  const releasedAt = new Date().toISOString();
+
+  fs.writeFileSync(
+    extVersionPath,
+    JSON.stringify({ version, releasedAt, notes: RELEASE_NOTES }, null, 2) + '\n',
+    'utf8'
+  );
+
   const zipBuf = buildExtensionZipBuffer(extDir);
   fs.writeFileSync(outZipPath, zipBuf);
-  console.log(`✅ Eklenti ZIP paketi oluşturuldu: ${outZipPath} (${(zipBuf.length / 1024).toFixed(1)} KB)`);
+
+  const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
+  const remoteManifest = {
+    version,
+    releasedAt,
+    zipUrl: `${PORTAL_BASE_URL}film-partisi-extension.zip`,
+    portalUrl: PORTAL_BASE_URL,
+    macInstallerUrl: `${PORTAL_BASE_URL}kurulum-mac.command`,
+    winInstallerUrl: `${PORTAL_BASE_URL}kurulum-windows.bat`,
+    sha256,
+    notes: RELEASE_NOTES
+  };
+  fs.writeFileSync(outVersionPath, JSON.stringify(remoteManifest, null, 2) + '\n', 'utf8');
+
+  console.log(`✅ Eklenti ZIP paketi oluşturuldu: ${outZipPath} (${(zipBuf.length / 1024).toFixed(1)} KB, v${version})`);
+  console.log(`✅ Güncelleme manifesti oluşturuldu: ${outVersionPath} (sha256: ${sha256.slice(0, 12)}...)`);
   return zipBuf;
 }
 

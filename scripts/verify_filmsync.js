@@ -2995,6 +2995,68 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
   console.log('✅ Test 74: Sohbet & Uçan Emoji Reaksiyon Motoru v2.1 (Tam Ekran Dağılım, Kalıcı Palet, Listener Zırhı & Tekil Cursor) Başarılı.');
 }
 
+// TEST 76: 2-Katmanlı GitHub Otomatik Güncelleme & Disk Hot-Reload Motoru (v1.5.0)
+{
+  const fs = require('fs');
+  const path = require('path');
+  const crypto = require('crypto');
+  const vm = require('vm');
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
+  const extVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/version.json'), 'utf8'));
+  const docsVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '../docs/version.json'), 'utf8'));
+  const zipBuf = fs.readFileSync(path.join(__dirname, '../docs/film-partisi-extension.zip'));
+  const backgroundJs = fs.readFileSync(path.join(__dirname, '../extension/background.js'), 'utf8');
+  const popupHtml = fs.readFileSync(path.join(__dirname, '../extension/popup.html'), 'utf8');
+  const popupJs = fs.readFileSync(path.join(__dirname, '../extension/popup.js'), 'utf8');
+  const macInstaller = fs.readFileSync(path.join(__dirname, '../docs/kurulum-mac.command'), 'utf8');
+  const winInstaller = fs.readFileSync(path.join(__dirname, '../docs/kurulum-windows.bat'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../docs/index.html'), 'utf8');
+
+  // 1. Manifest izinleri & sürüm tutarlılığı
+  assert(manifest.permissions.includes('alarms'), 'manifest.json alarms iznine sahip olmalı');
+  assert(manifest.permissions.includes('downloads'), 'manifest.json downloads iznine sahip olmalı');
+  assert.strictEqual(pkg.version, manifest.version, 'package.json ve manifest.json sürümleri eşit olmalı');
+  assert.strictEqual(extVersion.version, manifest.version, 'extension/version.json sürümü manifest ile eşit olmalı');
+  assert.strictEqual(docsVersion.version, manifest.version, 'docs/version.json sürümü manifest ile eşit olmalı');
+
+  const actualSha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
+  assert.strictEqual(docsVersion.sha256, actualSha256, 'docs/version.json sha256 değeri ZIP dosyasının gerçek SHA-256 özetiyle eşleşmeli');
+
+  // 2. Background güncelleme & disk hot-reload motoru
+  assert(backgroundJs.includes('function compareSemver('), 'background.js compareSemver fonksiyonunu içermeli');
+  assert(backgroundJs.includes('async function checkDiskHotReload()'), 'background.js checkDiskHotReload fonksiyonunu içermeli');
+  assert(backgroundJs.includes('async function checkForUpdates()'), 'background.js checkForUpdates fonksiyonunu içermeli');
+  assert(backgroundJs.includes('chrome.alarms.create'), 'background.js periyodik 30 dk chrome.alarms zamanlayıcısı kurmalı');
+  assert(backgroundJs.includes('chrome.runtime.reload()'), 'background.js diskte yeni sürüm bulunca chrome.runtime.reload() tetiklemeli');
+  assert(backgroundJs.includes('chrome.downloads.download'), 'background.js tek tık güncelleme indirmeyi desteklemeli');
+  assert(backgroundJs.includes("message.type === 'check-update'"), 'background.js check-update mesajını desteklemeli');
+  assert(backgroundJs.includes("message.type === 'download-update'"), 'background.js download-update mesajını desteklemeli');
+
+  const semverStart = backgroundJs.indexOf('function compareSemver(a, b)');
+  const semverEnd = backgroundJs.indexOf('async function checkDiskHotReload()');
+  const semverSandbox = {};
+  vm.createContext(semverSandbox);
+  vm.runInContext(backgroundJs.slice(semverStart, semverEnd), semverSandbox);
+  assert.strictEqual(semverSandbox.compareSemver('1.5.0', '1.4.1'), 1, '1.5.0 > 1.4.1 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.10.0', '1.9.9'), 1, '1.10.0 > 1.9.9 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.5.0', '1.5.0'), 0, '1.5.0 === 1.5.0 olmalı');
+  assert.strictEqual(semverSandbox.compareSemver('1.4.9', '1.5.0'), -1, '1.4.9 < 1.5.0 olmalı');
+
+  // 3. Popup UI, kurucu scriptler ve portal entegrasyonu
+  ['updateBannerCard', 'btnDownloadUpdate', 'btnCheckUpdate', 'versionFooterLabel'].forEach(id => {
+    assert(popupHtml.includes(id) && popupJs.includes(id), `Popup UI içinde ${id} tanımlı ve bağlı olmalı`);
+  });
+  assert(popupJs.includes("type: 'check-update'") && popupJs.includes("type: 'download-update'"), 'popup.js güncelleme mesajlarını göndermeli');
+
+  assert(macInstaller.includes('shasum -a 256') && macInstaller.includes('LaunchAgents'), 'macOS kurucusu SHA-256 doğrulama ve LaunchAgent içermeli');
+  assert(winInstaller.includes('Get-FileHash') && winInstaller.includes('schtasks'), 'Windows kurucusu SHA-256 doğrulama ve schtasks içermeli');
+  assert(indexHtml.includes('kurulum-mac.command') && indexHtml.includes('kurulum-windows.bat') && indexHtml.includes('version.json'), 'Web portalı macOS/Windows kurucularını ve dinamik version.json okumasını içermeli');
+
+  console.log('✅ Test 76: 2-Katmanlı GitHub Otomatik Güncelleme & Disk Hot-Reload Motoru (v1.5.0) Başarılı.');
+}
+
 // TEST 75: Netflix/YouTube Ekran Daraltma Yasağı, Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2)
 {
   const fs = require('fs');
@@ -3305,7 +3367,7 @@ console.log('--- FilmSync Test Suite Başlatılıyor ---');
     assert.strictEqual(msgList.scrollTop, msgList.scrollHeight, 'fullscreenchange sonrası scrollTop en alta (scrollHeight) sabitlenmeli');
 
     console.log('✅ Test 75: Netflix/YouTube Tam Saydam Overlay & Tam Ekran / Normal Sohbet Tekilliği (v2.2) Başarılı.');
-    console.log('\n🎉 TÜM TESTLER (75/75) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
+    console.log('\n🎉 TÜM TESTLER (76/76) EKSİKSİZ VE BAŞARIYLA GEÇTİ! ALTYAPI KUSURSUZ, STABİL VE YÜKSEK PERFORMANSLI.');
   }).catch((err) => {
     console.error('❌ Test 75 Hatası:', err);
     process.exit(1);

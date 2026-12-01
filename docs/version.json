@@ -1,0 +1,10 @@
+{
+  "version": "1.5.0",
+  "releasedAt": "2026-12-01T18:37:42.184Z",
+  "zipUrl": "https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip",
+  "portalUrl": "https://bekircansnk.github.io/filmsync-watch-party/",
+  "macInstallerUrl": "https://bekircansnk.github.io/filmsync-watch-party/kurulum-mac.command",
+  "winInstallerUrl": "https://bekircansnk.github.io/filmsync-watch-party/kurulum-windows.bat",
+  "sha256": "01b8df131105cf0ac192ec30c07162c4661185f4894c63179513d50bcf9a732a",
+  "notes": "Otomatik GitHub güncelleme motoru, tam saydam oynatıcı overlay ve tekil normal/tam ekran sohbet."
+}

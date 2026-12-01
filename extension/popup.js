@@ -232,6 +232,98 @@ document.addEventListener('DOMContentLoaded', () => {
   const connStatusLabel = document.getElementById('connStatusLabel');
   const globalToast = document.getElementById('globalToast');
 
+  const updateBannerCard = document.getElementById('updateBannerCard');
+  const updateBannerText = document.getElementById('updateBannerText');
+  const updateBannerNotes = document.getElementById('updateBannerNotes');
+  const btnDownloadUpdate = document.getElementById('btnDownloadUpdate');
+  const btnOpenExtensions = document.getElementById('btnOpenExtensions');
+  const btnOpenAutoInstaller = document.getElementById('btnOpenAutoInstaller');
+  const versionFooterLabel = document.getElementById('versionFooterLabel');
+  const btnCheckUpdate = document.getElementById('btnCheckUpdate');
+
+  let latestUpdateInfo = null;
+  const manifestVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.5.0';
+
+  function renderUpdateBanner(info) {
+    const curVer = (info && info.currentVersion) || manifestVersion;
+    if (info && info.hasUpdate && info.latestVersion) {
+      latestUpdateInfo = info;
+      if (updateBannerText) updateBannerText.textContent = `🚀 Yeni Sürüm Hazır: v${curVer} → v${info.latestVersion}`;
+      if (updateBannerNotes) updateBannerNotes.textContent = info.notes || 'Yeni iyileştirmeler ve hata düzeltmeleri yayınlandı.';
+      if (updateBannerCard) updateBannerCard.classList.remove('hidden');
+      if (versionFooterLabel) versionFooterLabel.textContent = `v${curVer} • Güncelleme var (v${info.latestVersion})`;
+    } else {
+      if (updateBannerCard) updateBannerCard.classList.add('hidden');
+      if (versionFooterLabel) versionFooterLabel.textContent = `v${curVer} • Güncel`;
+    }
+  }
+
+  renderUpdateBanner({ hasUpdate: false, currentVersion: manifestVersion });
+  chrome.storage.local.get(['updateInfo'], (res) => {
+    if (res && res.updateInfo) renderUpdateBanner(res.updateInfo);
+  });
+  try {
+    chrome.runtime.sendMessage({ type: 'check-update' }, (resp) => {
+      if (chrome.runtime.lastError) return;
+      if (resp && resp.updateInfo) renderUpdateBanner(resp.updateInfo);
+    });
+  } catch (e) {}
+
+  if (btnCheckUpdate) {
+    btnCheckUpdate.addEventListener('click', () => {
+      btnCheckUpdate.textContent = 'Kontrol ediliyor...';
+      btnCheckUpdate.disabled = true;
+      chrome.runtime.sendMessage({ type: 'check-update' }, (resp) => {
+        btnCheckUpdate.textContent = 'Güncelleme Kontrol Et ↻';
+        btnCheckUpdate.disabled = false;
+        if (chrome.runtime.lastError || !resp || resp.status !== 'success') {
+          showGlobalToast('Güncelleme sunucusuna ulaşılamadı.');
+          return;
+        }
+        if (resp.updateInfo && resp.updateInfo.reloaded) {
+          showGlobalToast('Yeni sürüm algılandı, eklenti yenileniyor...');
+          return;
+        }
+        renderUpdateBanner(resp.updateInfo);
+        if (resp.updateInfo && resp.updateInfo.hasUpdate) {
+          showGlobalToast(`Yeni sürüm bulundu: v${resp.updateInfo.latestVersion}`);
+        } else {
+          showGlobalToast('En güncel sürümü kullanıyorsunuz ✓');
+        }
+      });
+    });
+  }
+
+  if (btnDownloadUpdate) {
+    btnDownloadUpdate.addEventListener('click', () => {
+      const zipUrl = (latestUpdateInfo && latestUpdateInfo.zipUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/film-partisi-extension.zip';
+      chrome.runtime.sendMessage({ type: 'download-update', url: zipUrl }, (resp) => {
+        if (chrome.runtime.lastError || !resp || resp.status !== 'success') {
+          chrome.tabs.create({ url: zipUrl });
+          return;
+        }
+        showGlobalToast('Güncelleme indirildi! Klasöre açıp chrome://extensions üzerinden yenileyin.');
+      });
+    });
+  }
+
+  if (btnOpenExtensions) {
+    btnOpenExtensions.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'open-extensions-page' }, () => {
+        if (chrome.runtime.lastError) {
+          chrome.tabs.create({ url: 'chrome://extensions/' });
+        }
+      });
+    });
+  }
+
+  if (btnOpenAutoInstaller) {
+    btnOpenAutoInstaller.addEventListener('click', () => {
+      const portalUrl = (latestUpdateInfo && latestUpdateInfo.portalUrl) || 'https://bekircansnk.github.io/filmsync-watch-party/';
+      chrome.tabs.create({ url: `${portalUrl}#auto-update` });
+    });
+  }
+
   try {
     if (typeof firebase !== 'undefined') {
       if (!firebase.apps.length) {

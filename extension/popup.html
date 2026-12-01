@@ -775,6 +775,98 @@
     .hidden {
       display: none !important;
     }
+
+    /* Otomatik Güncelleme Banner & Sürüm Alt Çubuğu */
+    .update-banner-card {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, rgba(46, 213, 115, 0.16), rgba(69, 243, 255, 0.12));
+      backdrop-filter: blur(16px) saturate(180%);
+      -webkit-backdrop-filter: blur(16px) saturate(180%);
+      border: 1px solid rgba(46, 213, 115, 0.38);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .update-banner-title {
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: #6ee7b7;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .update-banner-notes {
+      font-size: 0.70rem;
+      line-height: 1.35;
+      color: rgba(255, 255, 255, 0.84);
+    }
+    .update-banner-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .btn-update-primary {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: linear-gradient(135deg, #2ed573, #10ac84);
+      color: #062112;
+      font-size: 0.71rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn-update-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(46, 213, 115, 0.4);
+    }
+    .btn-update-ghost {
+      padding: 6px 8px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      font-size: 0.70rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .btn-update-ghost:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+    .version-footer-bar {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .version-footer-label {
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .btn-check-update {
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-bright);
+      font-size: 0.68rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .btn-check-update:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
   </style>
 </head>
 <body>
@@ -791,6 +883,19 @@
       <div class="status-dot-wrap">
         <span class="status-dot" id="globalStatusDot"></span>
         <span id="connStatusLabel">Hazır</span>
+      </div>
+    </div>
+
+    <!-- Otomatik Güncelleme Bildirim Kartı -->
+    <div id="updateBannerCard" class="update-banner-card hidden">
+      <div class="update-banner-title">
+        <span id="updateBannerText">🚀 Yeni Sürüm Hazır</span>
+      </div>
+      <div class="update-banner-notes" id="updateBannerNotes"></div>
+      <div class="update-banner-actions">
+        <button id="btnDownloadUpdate" class="btn-update-primary" type="button">⬇ İndir</button>
+        <button id="btnOpenExtensions" class="btn-update-ghost" type="button" title="chrome://extensions sayfasını aç">↻ Eklentiler</button>
+        <button id="btnOpenAutoInstaller" class="btn-update-ghost" type="button" title="Tek tıkla tam otomatik kurucu">⚡ Oto-Kur</button>
       </div>
     </div>
 
@@ -912,6 +1017,12 @@
         <span class="platform-icon">🎬</span>
         <span class="platform-name">Dizipal</span>
       </div>
+    </div>
+
+    <!-- Sürüm ve Güncelleme Kontrol Çubuğu -->
+    <div class="version-footer-bar" id="versionFooterBar">
+      <span class="version-footer-label" id="versionFooterLabel">v1.5.0 • Güncel</span>
+      <button class="btn-check-update" id="btnCheckUpdate" type="button">Güncelleme Kontrol Et ↻</button>
     </div>
   </div>
 

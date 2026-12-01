@@ -1,6 +1,113 @@
 // Film Partisi Background Service Worker
 const DEFAULT_DIZIPAL_URL = 'https://dizipal1590.com/';
 const DIZIPAL_SHORTLINK_URL = 'https://t.ly/dizipalgiris';
+const UPDATE_MANIFEST_URL = 'https://bekircansnk.github.io/filmsync-watch-party/version.json';
+const UPDATE_PORTAL_URL = 'https://bekircansnk.github.io/filmsync-watch-party/';
+const UPDATE_ALARM_NAME = 'filmsync-update-check';
+
+function compareSemver(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+async function checkDiskHotReload() {
+  try {
+    if (!chrome.runtime || !chrome.runtime.getManifest || !chrome.runtime.getURL) return false;
+    const currentVersion = chrome.runtime.getManifest().version || '0.0.0';
+    const resp = await fetch(`${chrome.runtime.getURL('version.json')}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!resp || !resp.ok) return false;
+    const diskData = await resp.json();
+    if (diskData && diskData.version && compareSemver(diskData.version, currentVersion) > 0) {
+      try {
+        if (chrome.action && chrome.action.setBadgeText) {
+          chrome.action.setBadgeText({ text: '' });
+        }
+      } catch (e) {}
+      try {
+        chrome.storage.local.set({
+          updateInfo: {
+            hasUpdate: false,
+            currentVersion: diskData.version,
+            latestVersion: diskData.version,
+            notes: diskData.notes || '',
+            autoReloadedAt: Date.now()
+          }
+        }, () => {
+          chrome.runtime.reload();
+        });
+      } catch (e) {
+        chrome.runtime.reload();
+      }
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+async function checkForUpdates() {
+  if (await checkDiskHotReload()) {
+    return { reloaded: true };
+  }
+  const currentVersion = (chrome.runtime && chrome.runtime.getManifest) ? (chrome.runtime.getManifest().version || '0.0.0') : '0.0.0';
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    const resp = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!resp || !resp.ok) {
+      throw new Error(`HTTP ${resp ? resp.status : 'network_error'}`);
+    }
+    const remote = await resp.json();
+    const latestVersion = (remote && remote.version) ? String(remote.version) : currentVersion;
+    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+    const updateInfo = {
+      hasUpdate,
+      currentVersion,
+      latestVersion,
+      notes: (remote && remote.notes) || '',
+      zipUrl: (remote && remote.zipUrl) || `${UPDATE_PORTAL_URL}film-partisi-extension.zip`,
+      portalUrl: (remote && remote.portalUrl) || UPDATE_PORTAL_URL,
+      macInstallerUrl: (remote && remote.macInstallerUrl) || `${UPDATE_PORTAL_URL}kurulum-mac.command`,
+      winInstallerUrl: (remote && remote.winInstallerUrl) || `${UPDATE_PORTAL_URL}kurulum-windows.bat`,
+      sha256: (remote && remote.sha256) || '',
+      checkedAt: Date.now()
+    };
+    chrome.storage.local.set({ updateInfo });
+    try {
+      if (chrome.action && chrome.action.setBadgeText) {
+        chrome.action.setBadgeText({ text: hasUpdate ? 'YENİ' : '' });
+        if (hasUpdate && chrome.action.setBadgeBackgroundColor) {
+          chrome.action.setBadgeBackgroundColor({ color: '#2ed573' });
+        }
+      }
+    } catch (e) {}
+    return updateInfo;
+  } catch (err) {
+    return {
+      hasUpdate: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      checkedAt: Date.now(),
+      error: String(err)
+    };
+  }
+}
+
+function scheduleUpdateAlarm() {
+  try {
+    if (chrome.alarms && chrome.alarms.create) {
+      chrome.alarms.create(UPDATE_ALARM_NAME, { periodInMinutes: 30 });
+    }
+  } catch (e) {}
+}
 
 // Sekmede (özellikle ana çerçeve frameId: 0 içinde) content.js ve sohbet arayüzünün aktif olduğundan emin olan zırhlı yardımcı
 function ensureTabHasContentScriptAndUI(tabId, roomPayload = null, callback = null) {
@@ -84,11 +191,23 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   });
   reinjectContentScriptsIntoOpenTabs();
+  scheduleUpdateAlarm();
+  checkForUpdates();
 });
 
 if (chrome.runtime.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     reinjectContentScriptsIntoOpenTabs();
+    scheduleUpdateAlarm();
+    checkForUpdates();
+  });
+}
+
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === UPDATE_ALARM_NAME) {
+      checkForUpdates();
+    }
   });
 }
 
@@ -361,6 +480,47 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(err => sendResponse({ status: 'error', error: err.toString() }));
 
     return true;
+  } else if (message.type === 'check-update') {
+    checkForUpdates()
+      .then((updateInfo) => sendResponse({ status: 'success', updateInfo }))
+      .catch((err) => sendResponse({ status: 'error', error: String(err) }));
+    return true;
+  } else if (message.type === 'download-update') {
+    const rawUrl = (message && typeof message.url === 'string') ? message.url.trim() : '';
+    const allowedPrefix1 = 'https://bekircansnk.github.io/filmsync-watch-party/';
+    const allowedPrefix2 = 'https://github.com/bekircansnk/filmsync-watch-party/';
+    const targetUrl = (rawUrl.startsWith(allowedPrefix1) || rawUrl.startsWith(allowedPrefix2))
+      ? rawUrl
+      : `${UPDATE_PORTAL_URL}film-partisi-extension.zip`;
+    if (chrome.downloads && chrome.downloads.download) {
+      chrome.downloads.download({
+        url: targetUrl,
+        filename: 'film-partisi-extension.zip',
+        conflictAction: 'overwrite',
+        saveAs: false
+      }, (downloadId) => {
+        if (chrome.runtime.lastError || !downloadId) {
+          chrome.tabs.create({ url: targetUrl });
+          sendResponse({ status: 'fallback_tab', url: targetUrl });
+        } else {
+          sendResponse({ status: 'success', downloadId, url: targetUrl });
+        }
+      });
+      return true;
+    }
+    chrome.tabs.create({ url: targetUrl });
+    sendResponse({ status: 'fallback_tab', url: targetUrl });
+    return false;
+  } else if (message.type === 'open-extensions-page') {
+    chrome.tabs.create({ url: 'chrome://extensions/' });
+    sendResponse({ status: 'success' });
+    return false;
+  } else if (message.type === 'reload-extension') {
+    sendResponse({ status: 'reloading' });
+    setTimeout(() => {
+      try { chrome.runtime.reload(); } catch (e) {}
+    }, 80);
+    return false;
   }
 });
 

@@ -574,7 +574,7 @@
     <div class="setup-guide" id="setupGuide">
       <h3>
         <span>🚀 Google Chrome & Edge Hızlı Kurulum (30 Saniye)</span>
-        <span style="font-size: 11.5px; color: #2ed573; font-weight: 700;">v1.4.1 Hazır Paket</span>
+        <span id="portalVersionBadge" style="font-size: 11.5px; color: #2ed573; font-weight: 700;">v1.5.0 Hazır Paket</span>
       </h3>
       <ol class="setup-steps">
         <li>
@@ -604,6 +604,29 @@
           </div>
         </li>
       </ol>
+    </div>
+
+    <!-- Tek Tık Tam Otomatik Güncelleyici Kurulumu (Mac & Windows) -->
+    <div class="setup-guide" id="auto-update" style="border-color: rgba(46, 213, 115, 0.35); background: rgba(16, 36, 28, 0.32);">
+      <h3>
+        <span>⚡ Tek Seferlik Kurulum &amp; Tam Otomatik Güncelleme</span>
+        <span style="font-size: 11px; color: #45f3ff; font-weight: 700;">Sıfır Paket Paylaşımı</span>
+      </h3>
+      <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5; margin-bottom: 12px;">
+        Her yeni güncellemede tekrar ZIP indirmek istemiyorsanız bilgisayarınıza uygun tek-tık kurucuyu bir kez çalıştırın. Kurucu sabit bir klasör açar ve arka planda her 30 dakikada bir GitHub üzerinden yeni sürümü kontrol edip SHA-256 doğrulamasıyla otomatik günceller; Chrome eklentiniz kendini sıfır tıkla yeniler.
+      </p>
+      <div class="btn-group" style="margin-bottom: 10px;">
+        <a href="kurulum-mac.command" download="kurulum-mac.command" class="btn btn-secondary" style="border-color: rgba(69, 243, 255, 0.4);">
+          🍎 macOS Oto-Kurucu (.command)
+        </a>
+        <a href="kurulum-windows.bat" download="kurulum-windows.bat" class="btn btn-secondary" style="border-color: rgba(46, 213, 115, 0.4);">
+          🪟 Windows Oto-Kurucu (.bat)
+        </a>
+      </div>
+      <div style="font-size: 12px; color: rgba(255,255,255,0.72); line-height: 1.45;">
+        • <strong>macOS:</strong> İnen <span class="code-snippet">kurulum-mac.command</span> dosyasına sağ tık &rarr; <em>Aç</em> yapın, ardından <span class="code-snippet">chrome://extensions</span> üzerinden <span class="code-snippet">~/FilmPartisi</span> klasörünü 1 kez yükleyin.<br>
+        • <strong>Windows:</strong> İnen <span class="code-snippet">kurulum-windows.bat</span> dosyasını çalıştırın, ardından açılan <span class="code-snippet">%LOCALAPPDATA%\FilmPartisi</span> klasörünü 1 kez yükleyin.
+      </div>
     </div>
 
     <!-- Hızlı Platform Başlatıcı (Yeni Sekmede Açılır - Iframe Çökmesini Önler) -->
@@ -687,6 +710,16 @@
       const btnCopyExtensionsUrl = document.getElementById('btnCopyExtensionsUrl');
       const btnCopySharePage = document.getElementById('btnCopySharePage');
       const portalToast = document.getElementById('portalToast');
+      const portalVersionBadge = document.getElementById('portalVersionBadge');
+
+      fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (data && data.version && portalVersionBadge) {
+            portalVersionBadge.textContent = 'v' + data.version + ' Hazır Paket';
+          }
+        })
+        .catch(() => {});
 
       function showToast(msg) {
         if (!portalToast) return;
