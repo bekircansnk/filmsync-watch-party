@@ -108,11 +108,8 @@ Bu proje MIT lisansı ile korunmaktadır.
 │   └── PATTERNS.md
 ├── .github
 │   └── workflows
-├── .Jules
-│   └── sentinel.md
 ├── docs                    # Proje ve AI kullanım rehberleri
 │   ├── ai_rehberleri
-│   ├── jules
 │   ├── .nojekyll
 │   ├── ARCHITECTURE.md
 │   ├── DEBUG_PROTOCOL.md
